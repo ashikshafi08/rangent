@@ -151,7 +151,7 @@ public final class AuthorityKernel {
                 return AuthorityDecision(allowed: false, reason: "app target is required")
             }
 
-            if !lease.allowedApps.contains(targetBundleIdentifier) {
+            if !allowsAppTarget(targetBundleIdentifier, in: lease.allowedApps) {
                 return AuthorityDecision(allowed: false, reason: "app target is outside lease scope")
             }
         }
@@ -193,6 +193,10 @@ public final class AuthorityKernel {
             "input.type",
             "input.hotkey"
         ]).contains(method)
+    }
+
+    private func allowsAppTarget(_ targetBundleIdentifier: String, in allowedApps: Set<String>) -> Bool {
+        allowedApps.contains("*") || allowedApps.contains(targetBundleIdentifier)
     }
 
     private func isFileMethod(_ method: String) -> Bool {

@@ -258,6 +258,24 @@ final class AuthorityKernelTests: XCTestCase {
         XCTAssertTrue(childPath.allowed)
     }
 
+    func testRootPathScopeAllowsAnyAbsoluteFileTarget() {
+        let lease = makeLease(
+            allowedMethods: ["files.write"],
+            allowedPathRoots: ["/"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.write",
+            lease: lease,
+            targetPath: "/Users/ash/Desktop/rangent-test.txt",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertTrue(decision.allowed)
+        XCTAssertEqual(decision.reason, "method is inside lease scope")
+    }
+
     func testFileMethodsDenyExistingSymlinkEscapeUnderAllowedRoot() throws {
         let tempDirectory = try makeTemporaryDirectory()
         let allowedRoot = tempDirectory.appendingPathComponent("allowed", isDirectory: true)
@@ -472,6 +490,43 @@ final class AuthorityKernelTests: XCTestCase {
 
         XCTAssertFalse(decision.allowed)
         XCTAssertEqual(decision.reason, "app target is outside lease scope")
+    }
+
+    func testWildcardAllowedAppsAllowsAnyNonEmptyTargetApp() {
+        let lease = makeLease(
+            allowedMethods: ["apps.open"],
+            allowedApps: ["*"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        for bundleIdentifier in ["com.apple.finder", "company.thebrowser.dia"] {
+            let decision = AuthorityKernel().decide(
+                method: "apps.open",
+                lease: lease,
+                targetBundleIdentifier: bundleIdentifier,
+                now: Date(timeIntervalSince1970: 100)
+            )
+
+            XCTAssertTrue(decision.allowed, bundleIdentifier)
+            XCTAssertEqual(decision.reason, "method is inside lease scope", bundleIdentifier)
+        }
+    }
+
+    func testWildcardAllowedAppsStillRequiresTargetApp() {
+        let lease = makeLease(
+            allowedMethods: ["apps.open"],
+            allowedApps: ["*"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "apps.open",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "app target is required")
     }
 
     func testSudoMethodsRequireSudoLease() {

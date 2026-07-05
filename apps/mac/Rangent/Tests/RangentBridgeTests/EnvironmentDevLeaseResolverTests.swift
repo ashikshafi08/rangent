@@ -54,6 +54,18 @@ final class EnvironmentDevLeaseResolverTests: XCTestCase {
         XCTAssertEqual(lease?.allowedPathRoots, ["\(NSHomeDirectory())/RangentDemo"])
     }
 
+    func testWildcardAppScopeIsParsedAsAllAppsScope() {
+        let resolver = makeEnvironmentDevLeaseResolver(environment: [
+            "RANGENT_DEV_LEASE_ID": "dev-smoke",
+            "RANGENT_DEV_LEASE_ALLOWED_METHODS": "apps.open,input.type",
+            "RANGENT_DEV_LEASE_ALLOWED_APPS": " * "
+        ])
+
+        let lease = resolver("dev-smoke")
+
+        XCTAssertEqual(lease?.allowedApps, ["*"])
+    }
+
     func testInvalidZeroAndNegativeTtlFallBackToDefault() {
         let now = Date(timeIntervalSince1970: 1_783_263_600)
 
