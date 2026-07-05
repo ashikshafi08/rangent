@@ -98,6 +98,115 @@ final class AuthorityKernelTests: XCTestCase {
         }
     }
 
+    func testFileMethodsRequireLeaseTargetPathAndAllowedPathRoot() {
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in fileMethods {
+            let noLease = kernel.decide(
+                method: method,
+                lease: nil,
+                targetPath: "/tmp/rangent-demo/note.txt",
+                now: now
+            )
+
+            XCTAssertFalse(noLease.allowed, method)
+            XCTAssertEqual(noLease.reason, "mutation requires a lease", method)
+
+            let lease = makeLease(
+                allowedMethods: [method],
+                allowedPathRoots: ["/tmp/rangent-demo"],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+            let missingTarget = kernel.decide(method: method, lease: lease, now: now)
+
+            XCTAssertFalse(missingTarget.allowed, method)
+            XCTAssertEqual(missingTarget.reason, "file target is required", method)
+
+            let outsideScope = kernel.decide(
+                method: method,
+                lease: lease,
+                targetPath: "/tmp/other-demo/note.txt",
+                now: now
+            )
+
+            XCTAssertFalse(outsideScope.allowed, method)
+            XCTAssertEqual(outsideScope.reason, "file target is outside lease scope", method)
+
+            let insideScope = kernel.decide(
+                method: method,
+                lease: lease,
+                targetPath: "/tmp/rangent-demo/note.txt",
+                now: now
+            )
+
+            XCTAssertTrue(insideScope.allowed, method)
+            XCTAssertEqual(insideScope.reason, "method is inside lease scope", method)
+        }
+    }
+
+    func testFileMethodsDenyEmptyAllowedPathRoots() {
+        let lease = makeLease(
+            allowedMethods: ["files.write"],
+            allowedPathRoots: [],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.write",
+            lease: lease,
+            targetPath: "/tmp/rangent-demo/note.txt",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "file target is outside lease scope")
+    }
+
+    func testFilePathScopeRequiresPathComponentBoundary() {
+        let lease = makeLease(
+            allowedMethods: ["files.read"],
+            allowedPathRoots: ["/tmp/rangent-demo"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.read",
+            lease: lease,
+            targetPath: "/tmp/rangent-demo-evil/file.txt",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "file target is outside lease scope")
+    }
+
+    func testFilePathScopeAllowsRootItselfAndStandardizedChildPaths() {
+        let lease = makeLease(
+            allowedMethods: ["verify.fileExists"],
+            allowedPathRoots: ["/tmp/rangent-demo/."],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        let rootItself = kernel.decide(
+            method: "verify.fileExists",
+            lease: lease,
+            targetPath: "/tmp/rangent-demo",
+            now: now
+        )
+        let childPath = kernel.decide(
+            method: "verify.fileExists",
+            lease: lease,
+            targetPath: "/tmp/rangent-demo/nested/../file.txt",
+            now: now
+        )
+
+        XCTAssertTrue(rootItself.allowed)
+        XCTAssertTrue(childPath.allowed)
+    }
+
     func testAppMutationMethodsRequireLeaseAndAllowedTargetApp() {
         let kernel = AuthorityKernel()
         let now = Date(timeIntervalSince1970: 100)
@@ -281,6 +390,7 @@ final class AuthorityKernelTests: XCTestCase {
         mode: LeaseMode = .normal,
         allowedMethods: Set<String>,
         allowedApps: Set<String> = ["com.apple.TextEdit"],
+        allowedPathRoots: Set<String> = [],
         expiresAt: Date,
         revoked: Bool = false
     ) -> Lease {
@@ -291,7 +401,7 @@ final class AuthorityKernelTests: XCTestCase {
             intent: "type a demo note",
             allowedMethods: allowedMethods,
             allowedApps: allowedApps,
-            allowedPathRoots: [],
+            allowedPathRoots: allowedPathRoots,
             createdFromTranscript: "Open TextEdit and write a demo note.",
             expiresAt: expiresAt,
             revoked: revoked
@@ -314,7 +424,12 @@ final class AuthorityKernelTests: XCTestCase {
         [
             "input.click",
             "input.type",
-            "input.hotkey",
+            "input.hotkey"
+        ]
+    }
+
+    private var fileMethods: [String] {
+        [
             "files.read",
             "files.write",
             "verify.fileExists"

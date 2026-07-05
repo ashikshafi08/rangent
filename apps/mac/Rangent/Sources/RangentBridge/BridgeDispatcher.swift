@@ -14,19 +14,27 @@ protocol AppAdapting: AnyObject, Sendable {
 public final class BridgeDispatcher: Sendable {
     private let appAdapter: any AppAdapting
     private let inputAdapter: any InputAdapting
+    private let fileAdapter: any FileAdapting
     private let leaseResolver: @Sendable (String) -> Lease?
 
     public convenience init(leaseResolver: @escaping @Sendable (String) -> Lease? = { _ in nil }) {
-        self.init(appAdapter: AppAdapter(), inputAdapter: InputAdapter(), leaseResolver: leaseResolver)
+        self.init(
+            appAdapter: AppAdapter(),
+            inputAdapter: InputAdapter(),
+            fileAdapter: FileAdapter(),
+            leaseResolver: leaseResolver
+        )
     }
 
     init(
         appAdapter: any AppAdapting = AppAdapter(),
         inputAdapter: any InputAdapting = InputAdapter(),
+        fileAdapter: any FileAdapting = FileAdapter(),
         leaseResolver: @escaping @Sendable (String) -> Lease? = { _ in nil }
     ) {
         self.appAdapter = appAdapter
         self.inputAdapter = inputAdapter
+        self.fileAdapter = fileAdapter
         self.leaseResolver = leaseResolver
     }
 
@@ -145,6 +153,85 @@ public final class BridgeDispatcher: Sendable {
 
             let pressed = inputAdapter.hotkey(keys: keys)
             return .success(id: request.id, result: .object(["pressed": .bool(pressed)]))
+        case "files.write":
+            guard let path = filePath(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "path is required and must be a non-empty string"
+                )
+            }
+            guard let text = fileText(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "text is required and must be a string"
+                )
+            }
+
+            let decision = AuthorityKernel().decide(
+                method: "files.write",
+                lease: resolveLease(id: request.leaseId),
+                targetPath: path
+            )
+            guard decision.allowed else {
+                return authorityDeniedResponse(id: request.id, reason: decision.reason)
+            }
+
+            do {
+                let written = try fileAdapter.writeText(path: path, text: text)
+                return .success(id: request.id, result: .object([
+                    "written": .bool(written),
+                    "path": .string(path)
+                ]))
+            } catch {
+                return fileErrorResponse(id: request.id)
+            }
+        case "files.read":
+            guard let path = filePath(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "path is required and must be a non-empty string"
+                )
+            }
+
+            let decision = AuthorityKernel().decide(
+                method: "files.read",
+                lease: resolveLease(id: request.leaseId),
+                targetPath: path
+            )
+            guard decision.allowed else {
+                return authorityDeniedResponse(id: request.id, reason: decision.reason)
+            }
+
+            do {
+                let text = try fileAdapter.readText(path: path)
+                return .success(id: request.id, result: .object([
+                    "text": .string(text),
+                    "path": .string(path)
+                ]))
+            } catch {
+                return fileErrorResponse(id: request.id)
+            }
+        case "verify.fileExists":
+            guard let path = filePath(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "path is required and must be a non-empty string"
+                )
+            }
+
+            let decision = AuthorityKernel().decide(
+                method: "verify.fileExists",
+                lease: resolveLease(id: request.leaseId),
+                targetPath: path
+            )
+            guard decision.allowed else {
+                return authorityDeniedResponse(id: request.id, reason: decision.reason)
+            }
+
+            return .success(id: request.id, result: .object([
+                "exists": .bool(fileAdapter.exists(path: path)),
+                "path": .string(path)
+            ]))
         default:
             return .failure(id: request.id, error: BridgeError(
                 code: "unknown_method",
@@ -212,6 +299,22 @@ public final class BridgeDispatcher: Sendable {
         return keys
     }
 
+    private func filePath(from request: BridgeRequest) -> String? {
+        guard case let .string(path) = request.params["path"], !path.isEmpty else {
+            return nil
+        }
+
+        return path
+    }
+
+    private func fileText(from request: BridgeRequest) -> String? {
+        guard case let .string(text) = request.params["text"] else {
+            return nil
+        }
+
+        return text
+    }
+
     private func missingBundleIdentifierResponse(id: String) -> BridgeResponse {
         .failure(id: id, error: BridgeError(
             code: "invalid_params",
@@ -232,6 +335,14 @@ public final class BridgeDispatcher: Sendable {
         .failure(id: id, error: BridgeError(
             code: "authority_denied",
             message: reason,
+            recoverable: true
+        ))
+    }
+
+    private func fileErrorResponse(id: String) -> BridgeResponse {
+        .failure(id: id, error: BridgeError(
+            code: "file_error",
+            message: "File operation failed",
             recoverable: true
         ))
     }

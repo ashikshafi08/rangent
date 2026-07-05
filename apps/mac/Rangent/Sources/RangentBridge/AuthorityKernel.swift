@@ -123,6 +123,7 @@ public final class AuthorityKernel {
         method: String,
         lease: Lease?,
         targetBundleIdentifier: String? = nil,
+        targetPath: String? = nil,
         now: Date = Date()
     ) -> AuthorityDecision {
         if isObservation(method) {
@@ -155,6 +156,16 @@ public final class AuthorityKernel {
             }
         }
 
+        if isFileMethod(method) {
+            guard let targetPath, !targetPath.isEmpty else {
+                return AuthorityDecision(allowed: false, reason: "file target is required")
+            }
+
+            if !isPath(targetPath, inside: lease.allowedPathRoots) {
+                return AuthorityDecision(allowed: false, reason: "file target is outside lease scope")
+            }
+        }
+
         if requiresSudo(method) && lease.mode != .sudo {
             return AuthorityDecision(allowed: false, reason: "method requires sudo lease")
         }
@@ -179,6 +190,36 @@ public final class AuthorityKernel {
             "apps.open",
             "apps.activate"
         ]).contains(method)
+    }
+
+    private func isFileMethod(_ method: String) -> Bool {
+        Set([
+            "files.read",
+            "files.write",
+            "verify.fileExists"
+        ]).contains(method)
+    }
+
+    private func isPath(_ targetPath: String, inside allowedPathRoots: Set<String>) -> Bool {
+        let normalizedTarget = normalizedFilePath(targetPath)
+
+        return allowedPathRoots.contains { root in
+            guard !root.isEmpty else {
+                return false
+            }
+
+            let normalizedRoot = normalizedFilePath(root)
+            if normalizedTarget == normalizedRoot {
+                return true
+            }
+
+            let rootPrefix = normalizedRoot.hasSuffix("/") ? normalizedRoot : "\(normalizedRoot)/"
+            return normalizedTarget.hasPrefix(rootPrefix)
+        }
+    }
+
+    private func normalizedFilePath(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
     private func requiresSudo(_ method: String) -> Bool {

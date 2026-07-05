@@ -2236,6 +2236,9 @@ git commit -m "feat(mac): add guarded click type and hotkey primitives"
 **Files:**
 - Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/FileAdapter.swift`
 - Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/AuthorityKernel.swift`
+- Create: `apps/mac/Rangent/Tests/RangentBridgeTests/BridgeDispatcherFileTests.swift`
+- Modify: `apps/mac/Rangent/Tests/RangentBridgeTests/AuthorityKernelTests.swift`
 
 - [ ] **Step 1: Add file adapter**
 
@@ -2244,13 +2247,20 @@ Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/FileAdapter.swift`:
 ```swift
 import Foundation
 
-public final class FileAdapter {
+protocol FileAdapting: AnyObject, Sendable {
+    func writeText(path: String, text: String) throws -> Bool
+    func readText(path: String) throws -> String
+    func exists(path: String) -> Bool
+}
+
+public final class FileAdapter: FileAdapting {
     public init() {}
 
-    public func writeText(path: String, text: String) throws {
+    public func writeText(path: String, text: String) throws -> Bool {
         let url = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url, options: [.atomic])
+        return true
     }
 
     public func readText(path: String) throws -> String {
@@ -2263,7 +2273,19 @@ public final class FileAdapter {
 }
 ```
 
-- [ ] **Step 2: Dispatch file methods through authority**
+- [ ] **Step 2: Enforce selected-folder authority**
+
+Extend `AuthorityKernel.decide` with an optional `targetPath` argument. For `files.read`, `files.write`, and `verify.fileExists`, require a non-empty target path after the lease, revoked, expired, and allowed-method checks pass.
+
+Path authorization must use `Lease.allowedPathRoots`:
+
+- empty `allowedPathRoots` authorizes no file paths
+- no wildcard semantics
+- standardize both root and target with `URL(fileURLWithPath:).standardizedFileURL.path`
+- allow exact root matches
+- allow children only with a path component boundary, so `/tmp/rangent-demo` does not allow `/tmp/rangent-demo-evil/file.txt`
+
+- [ ] **Step 3: Dispatch file methods through authority**
 
 Add dispatcher cases for:
 
@@ -2273,7 +2295,9 @@ files.read
 verify.fileExists
 ```
 
-Require `files.write` params:
+Add an injected `FileAdapting` dependency to `BridgeDispatcher`, defaulting to `FileAdapter()`, so tests can spy on file operations without real writes.
+
+For `files.write`, validate params before lease resolution or adapter calls:
 
 ```swift
 path: string
@@ -2283,26 +2307,57 @@ text: string
 Return:
 
 ```swift
-.object(["written": .bool(true), "path": .string(path)])
+.object(["written": .bool(written), "path": .string(path)])
 ```
 
-Require `verify.fileExists` params:
+If `FileAdapting.writeText` returns `false`, return `written: false`. If `writeText` throws, return `BridgeFailure` code `file_error`, `recoverable: true`, with a redacted message.
+
+For `files.read`, validate a non-empty string `path` before lease resolution or adapter calls. Return:
+
+```swift
+.object(["text": .string(text), "path": .string(path)])
+```
+
+If `readText` throws, return `BridgeFailure` code `file_error`, `recoverable: true`, with a redacted message.
+
+For `verify.fileExists`, validate a non-empty string `path` before lease resolution or adapter calls. Although this is verification/read-only behavior, enforce selected-folder roots for v0 so agents cannot probe arbitrary paths. Return:
 
 ```swift
 path: string
 ```
 
-Return:
-
 ```swift
 .object(["exists": .bool(FileAdapter().exists(path: path)), "path": .string(path)])
 ```
 
-- [ ] **Step 3: Run tests and commit**
+All three methods must call `AuthorityKernel().decide(method:lease:targetPath:)` and must return `authority_denied` before adapter calls when the lease is missing, the method is out of scope, or the path is outside `allowedPathRoots`.
+
+- [ ] **Step 4: Add focused tests**
+
+Add `BridgeDispatcherFileTests.swift` proving:
+
+- invalid or missing `path`/`text` fails before lease resolution and adapter calls
+- missing lease denies before adapter calls
+- out-of-scope paths deny before adapter calls
+- empty `allowedPathRoots` denies before adapter calls
+- in-scope paths allow adapter calls for `files.write`, `files.read`, and `verify.fileExists`
+- adapter thrown errors return recoverable `file_error` responses without exposing huge/raw contents
+
+Extend `AuthorityKernelTests.swift` proving:
+
+- file methods require a target path
+- empty `allowedPathRoots` denies file paths
+- root and child paths are allowed
+- prefix bypass is denied, for example `/tmp/rangent-demo` must not allow `/tmp/rangent-demo-evil/file.txt`
+
+- [ ] **Step 5: Run tests and commit**
 
 ```bash
 swift test --package-path apps/mac/Rangent
-git add apps/mac/Rangent
+pnpm test
+pnpm typecheck
+git diff --check
+git add apps/mac/Rangent docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md
 git commit -m "feat(mac): add selected-folder file operations"
 ```
 
