@@ -128,6 +128,8 @@ node_modules/
 .pnpm-store/
 dist/
 coverage/
+packages/eve-agent/.eve/
+packages/eve-agent/.output/
 .env
 .DS_Store
 .build/
@@ -2661,6 +2663,7 @@ git commit -m "feat(eve-agent): add bridge client process wrapper"
 - Create: `packages/eve-agent/agent/agent.ts`
 - Create: `packages/eve-agent/agent/tools/mac.ts`
 - Create: `packages/eve-agent/src/planner-contract.ts`
+- Modify: `.gitignore`
 
 - [ ] **Step 1: Add planner contract**
 
@@ -2685,6 +2688,8 @@ export const MAC_TOOL_METHODS = [
   "files.write",
   "verify.fileExists"
 ] as const;
+
+export type MacToolMethod = (typeof MAC_TOOL_METHODS)[number];
 ```
 
 Create `packages/eve-agent/agent/instructions.md`:
@@ -2713,18 +2718,80 @@ Rules:
 Create `packages/eve-agent/agent/tools/mac.ts`:
 
 ```ts
-import type { BridgeRequest } from "@rangent/protocol";
+import { JsonObjectSchema, type BridgeRequest } from "@rangent/protocol";
+import { defineTool } from "eve/tools";
+import { z } from "zod";
 import { BridgeClient } from "../../src/bridge-client.js";
+import {
+  MAC_TOOL_METHODS,
+  type MacToolMethod
+} from "../../src/planner-contract.js";
 
-const bridge = new BridgeClient(process.env.RANGENT_BRIDGE_SOCKET ?? "/tmp/rangent-bridge.sock");
+const bridge = new BridgeClient(
+  process.env.RANGENT_BRIDGE_SOCKET ?? "/tmp/rangent-bridge.sock"
+);
 
-export async function callMac(method: string, params: BridgeRequest["params"], leaseId?: string) {
+const macInputSchema = {
+  type: "object",
+  properties: {
+    method: { type: "string", enum: MAC_TOOL_METHODS },
+    params: { type: "object", additionalProperties: true, default: {} },
+    leaseId: { type: "string", minLength: 1 }
+  },
+  required: ["method"],
+  additionalProperties: false
+} as const;
+
+const macToolMethodSet = new Set<string>(MAC_TOOL_METHODS);
+
+export async function callMac(
+  method: MacToolMethod,
+  params: BridgeRequest["params"],
+  leaseId?: string
+) {
+  assertMacToolMethod(method);
+
   return bridge.request({
     id: crypto.randomUUID(),
     method,
     leaseId,
     params
   });
+}
+
+export default defineTool({
+  description:
+    "Call one generic Rangent Mac bridge primitive with JSON params. Observe before mutation and verify after mutation.",
+  inputSchema: macInputSchema,
+  async execute(input) {
+    const method = parseMacToolMethod(input.method);
+    const params =
+      input.params === undefined ? {} : JsonObjectSchema.parse(input.params);
+    const leaseId =
+      input.leaseId === undefined
+        ? undefined
+        : z.string().min(1).parse(input.leaseId);
+
+    return callMac(method, params, leaseId);
+  }
+});
+
+function parseMacToolMethod(method: unknown): MacToolMethod {
+  if (isMacToolMethod(method)) {
+    return method;
+  }
+
+  throw new Error(`Unsupported Mac tool method: ${String(method)}`);
+}
+
+function assertMacToolMethod(method: string): asserts method is MacToolMethod {
+  if (!isMacToolMethod(method)) {
+    throw new Error(`Unsupported Mac tool method: ${method}`);
+  }
+}
+
+function isMacToolMethod(method: unknown): method is MacToolMethod {
+  return typeof method === "string" && macToolMethodSet.has(method);
 }
 ```
 
@@ -2740,7 +2807,7 @@ export default defineAgent({ model: "openai/gpt-5.5" });
 
 ```bash
 pnpm --filter @rangent/eve-agent typecheck
-git add packages/eve-agent
+git add packages/eve-agent .gitignore docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md
 git commit -m "feat(eve): add generic mac tool wrappers"
 ```
 

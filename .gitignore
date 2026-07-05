@@ -2,6 +2,8 @@ node_modules/
 .pnpm-store/
 dist/
 coverage/
+packages/eve-agent/.eve/
+packages/eve-agent/.output/
 .env
 .DS_Store
 .build/

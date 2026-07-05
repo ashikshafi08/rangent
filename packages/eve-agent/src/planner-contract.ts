@@ -1,0 +1,20 @@
+export const RANGENT_PRODUCT_LAW =
+  "Tools own mechanics. The agent owns intent, target selection, sequencing, verification, and recovery.";
+
+export const MAC_TOOL_METHODS = [
+  "permissions.status",
+  "apps.frontmost",
+  "apps.listRunning",
+  "apps.open",
+  "apps.activate",
+  "screen.capture",
+  "ax.inspect",
+  "input.click",
+  "input.type",
+  "input.hotkey",
+  "files.read",
+  "files.write",
+  "verify.fileExists"
+] as const;
+
+export type MacToolMethod = (typeof MAC_TOOL_METHODS)[number];
