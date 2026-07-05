@@ -2388,11 +2388,13 @@ Create `packages/eve-agent/package.json`:
   },
   "dependencies": {
     "@rangent/protocol": "workspace:*",
+    "ai": "^7.0.15",
+    "eve": "^0.19.0",
     "zod": "^3.24.0"
   },
   "devDependencies": {
-    "vitest": "^3.0.0",
-    "typescript": "^5.8.0"
+    "typescript": "^5.8.0",
+    "vitest": "^3.0.0"
   }
 }
 ```
@@ -2412,34 +2414,79 @@ Create `packages/eve-agent/src/bridge-client.ts`:
 
 ```ts
 import net from "node:net";
-import { BridgeRequest, BridgeResponseSchema } from "@rangent/protocol";
+import { BridgeResponseSchema, type BridgeRequest } from "@rangent/protocol";
+
+const DEFAULT_SOCKET_PATH = "/tmp/rangent-bridge.sock";
 
 export class BridgeClient {
-  constructor(private readonly socketPath = "/tmp/rangent-bridge.sock") {}
+  constructor(private readonly socketPath = DEFAULT_SOCKET_PATH) {}
 
   request(request: BridgeRequest): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const socket = net.createConnection(this.socketPath);
       let buffer = "";
+      let settled = false;
 
-      socket.on("connect", () => {
+      const cleanup = () => {
+        socket.off("connect", onConnect);
+        socket.off("data", onData);
+        socket.off("error", onError);
+        socket.off("close", onClose);
+      };
+
+      const settle = (settlePromise: () => void) => {
+        if (settled) {
+          return;
+        }
+
+        settled = true;
+        cleanup();
+        socket.end();
+        settlePromise();
+      };
+
+      const onConnect = () => {
         socket.write(`${JSON.stringify(request)}\n`);
-      });
+      };
 
-      socket.on("data", (chunk) => {
+      const onData = (chunk: Buffer) => {
         buffer += chunk.toString("utf8");
         const newline = buffer.indexOf("\n");
-        if (newline === -1) return;
+
+        if (newline === -1) {
+          return;
+        }
 
         const line = buffer.slice(0, newline);
-        const response = BridgeResponseSchema.parse(JSON.parse(line));
-        socket.end();
 
-        if (response.ok) resolve(response.result);
-        else reject(new Error(`${response.error.code}: ${response.error.message}`));
-      });
+        try {
+          const response = BridgeResponseSchema.parse(JSON.parse(line));
 
-      socket.on("error", reject);
+          if (response.ok) {
+            settle(() => resolve(response.result));
+            return;
+          }
+
+          settle(() =>
+            reject(new Error(`${response.error.code}: ${response.error.message}`))
+          );
+        } catch (error) {
+          settle(() => reject(error));
+        }
+      };
+
+      const onError = (error: Error) => {
+        settle(() => reject(error));
+      };
+
+      const onClose = () => {
+        settle(() => reject(new Error("Bridge socket closed before a response")));
+      };
+
+      socket.once("connect", onConnect);
+      socket.on("data", onData);
+      socket.once("error", onError);
+      socket.once("close", onClose);
     });
   }
 }
@@ -2458,20 +2505,42 @@ import { BridgeClient } from "../src/bridge-client.js";
 
 let server: net.Server | undefined;
 
-afterEach(() => {
-  server?.close();
+afterEach(async () => {
+  if (!server) {
+    return;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server!.close((error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+
+      resolve();
+    });
+  });
   server = undefined;
 });
 
 describe("BridgeClient", () => {
-  it("sends one JSON request and parses one JSON response", async () => {
-    const socketPath = path.join(os.tmpdir(), `rangent-test-${process.pid}.sock`);
-    server = net.createServer((socket) => {
-      socket.on("data", () => {
-        socket.write(JSON.stringify({ id: "req_1", ok: true, result: { status: "ok" } }) + "\n");
+  it("sends one JSON request and parses one JSON success response", async () => {
+    const socketPath = testSocketPath();
+    let receivedRequest = "";
+
+    await listenOnSocket(socketPath, (socket) => {
+      socket.on("data", (chunk) => {
+        receivedRequest += chunk.toString("utf8");
+
+        if (!receivedRequest.includes("\n")) {
+          return;
+        }
+
+        socket.write(
+          `${JSON.stringify({ id: "req_1", ok: true, result: { status: "ok" } })}\n`
+        );
       });
     });
-    await new Promise<void>((resolve) => server!.listen(socketPath, resolve));
 
     const result = await new BridgeClient(socketPath).request({
       id: "req_1",
@@ -2480,16 +2549,106 @@ describe("BridgeClient", () => {
     });
 
     expect(result).toEqual({ status: "ok" });
+    expect(receivedRequest).toBe(
+      `${JSON.stringify({
+        id: "req_1",
+        method: "bridge.health",
+        params: {}
+      })}\n`
+    );
+  });
+
+  it("rejects one JSON failure response with the bridge error", async () => {
+    const socketPath = testSocketPath();
+
+    await listenOnSocket(socketPath, (socket) => {
+      socket.on("data", () => {
+        socket.write(
+          `${JSON.stringify({
+            id: "req_2",
+            ok: false,
+            error: {
+              code: "permission_denied",
+              message: "Accessibility permission is required",
+              recoverable: true
+            }
+          })}\n`
+        );
+      });
+    });
+
+    await expect(
+      new BridgeClient(socketPath).request({
+        id: "req_2",
+        method: "permissions.check",
+        params: {}
+      })
+    ).rejects.toThrow("permission_denied: Accessibility permission is required");
+  });
+
+  it("rejects malformed JSON responses", async () => {
+    const socketPath = testSocketPath();
+
+    await listenOnSocket(socketPath, (socket) => {
+      socket.on("data", () => {
+        socket.write("{not-json}\n");
+      });
+    });
+
+    await expect(
+      new BridgeClient(socketPath).request({
+        id: "req_3",
+        method: "bridge.health",
+        params: {}
+      })
+    ).rejects.toThrow();
+  });
+
+  it("rejects when the socket closes before a response", async () => {
+    const socketPath = testSocketPath();
+
+    await listenOnSocket(socketPath, (socket) => {
+      socket.on("data", () => {
+        socket.end();
+      });
+    });
+
+    await expect(
+      new BridgeClient(socketPath).request({
+        id: "req_4",
+        method: "bridge.health",
+        params: {}
+      })
+    ).rejects.toThrow("Bridge socket closed before a response");
   });
 });
+
+function testSocketPath() {
+  return path.join(
+    os.tmpdir(),
+    `rangent-test-${process.pid}-${Math.random().toString(16).slice(2)}.sock`
+  );
+}
+
+async function listenOnSocket(
+  socketPath: string,
+  onConnection: (socket: net.Socket) => void
+) {
+  server = net.createServer(onConnection);
+  await new Promise<void>((resolve) => server!.listen(socketPath, resolve));
+}
 ```
 
 - [ ] **Step 4: Run tests and commit**
 
 ```bash
+pnpm install
 pnpm --filter @rangent/eve-agent test
 pnpm --filter @rangent/eve-agent typecheck
-git add packages/eve-agent package.json pnpm-lock.yaml
+pnpm test
+pnpm typecheck
+git diff --check
+git add packages/eve-agent package.json pnpm-lock.yaml docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md
 git commit -m "feat(eve-agent): add bridge client process wrapper"
 ```
 
@@ -2554,11 +2713,12 @@ Rules:
 Create `packages/eve-agent/agent/tools/mac.ts`:
 
 ```ts
+import type { BridgeRequest } from "@rangent/protocol";
 import { BridgeClient } from "../../src/bridge-client.js";
 
 const bridge = new BridgeClient(process.env.RANGENT_BRIDGE_SOCKET ?? "/tmp/rangent-bridge.sock");
 
-export async function callMac(method: string, params: Record<string, unknown>, leaseId?: string) {
+export async function callMac(method: string, params: BridgeRequest["params"], leaseId?: string) {
   return bridge.request({
     id: crypto.randomUUID(),
     method,
@@ -2571,12 +2731,9 @@ export async function callMac(method: string, params: Record<string, unknown>, l
 Create `packages/eve-agent/agent/agent.ts`:
 
 ```ts
-import instructions from "./instructions.md";
-import { RANGENT_PRODUCT_LAW } from "../src/planner-contract.js";
+import { defineAgent } from "eve";
 
-export default {
-  instructions: `${instructions}\n\n${RANGENT_PRODUCT_LAW}`
-};
+export default defineAgent({ model: "openai/gpt-5.5" });
 ```
 
 - [ ] **Step 3: Run typecheck and commit**

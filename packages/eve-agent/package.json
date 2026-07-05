@@ -1,0 +1,21 @@
+{
+  "name": "@rangent/eve-agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "dev": "eve dev --no-ui"
+  },
+  "dependencies": {
+    "@rangent/protocol": "workspace:*",
+    "ai": "^7.0.15",
+    "eve": "^0.19.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "vitest": "^3.0.0"
+  }
+}
