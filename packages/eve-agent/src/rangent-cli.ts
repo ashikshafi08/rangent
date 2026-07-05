@@ -1,14 +1,12 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BridgeClient } from "./bridge-client.js";
-import {
-  RANGENT_TASK_EXPECT_MAC_TOOL_ENV,
-  RANGENT_TASK_PROMPT_ENV,
-  taskRunnerEval
-} from "../evals/task-runner.eval.js";
+import { createEvidenceLog } from "./evidence-log.js";
+import { runEveSessionTask } from "./eve-session-runner.js";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -16,16 +14,7 @@ const REPO_ROOT = path.resolve(
 );
 const DEFAULT_ENV_FILE = path.join(REPO_ROOT, ".env");
 const DEFAULT_BRIDGE_SOCKET = "/tmp/rangent-bridge.sock";
-const EVE_COMMAND = [
-  "corepack",
-  "pnpm",
-  "--filter",
-  "@rangent/eve-agent",
-  "exec",
-  "eve",
-  "eval",
-  taskRunnerEval.name
-] as const;
+const EVE_HEALTH_TIMEOUT_MS = 30_000;
 
 type RangentCliOptions =
   | { kind: "help" }
@@ -38,6 +27,10 @@ interface PermissionStatus {
   accessibilityTrusted?: unknown;
   screenRecordingGranted?: unknown;
 }
+
+export type EveServerPlan =
+  | { kind: "managed" }
+  | { kind: "external"; host: string };
 
 export function parseRangentArgs(argv: readonly string[]): RangentCliOptions {
   let dryRun = false;
@@ -101,9 +94,10 @@ export async function runRangentCli(
   }
 
   const childEnv = buildTaskRunnerEnv(parsed.task, parsed.expectMacTool, env);
+  const eveServerPlan = resolveEveServerPlan(childEnv);
 
   if (parsed.dryRun) {
-    printDryRun(parsed.task, childEnv);
+    printDryRun(parsed.task, childEnv, eveServerPlan);
     return 0;
   }
 
@@ -139,9 +133,86 @@ export async function runRangentCli(
       permissions.accessibilityTrusted
     )} screenRecording=${formatBoolean(permissions.screenRecordingGranted)}`
   );
-  console.log(`eve: ${formatEveCommand()}`);
+  const evidenceLog = createEvidenceLog({
+    path: childEnv.RANGENT_EVIDENCE_PATH
+  });
+  let eveServer: ActiveEveServer | undefined;
+  evidenceLog.write("run.started", {
+    task: parsed.task,
+    eveServer: eveServerPlan,
+    expectMacTool: parsed.expectMacTool
+  });
+  evidenceLog.write("preflight.permissions", {
+    result: permissions
+  });
+  console.log(`evidence: ${evidenceLog.path}`);
 
-  return runEveTask(childEnv);
+  try {
+    eveServer = await startEveServer(eveServerPlan, childEnv);
+    console.log(
+      `eve host: ${eveServer.host}${eveServer.managed ? " (managed)" : ""}`
+    );
+    evidenceLog.write("eve.server.ready", {
+      host: eveServer.host,
+      managed: eveServer.managed
+    });
+
+    const result = await runEveSessionTask({
+      task: parsed.task,
+      host: eveServer.host,
+      expectMacTool: parsed.expectMacTool,
+      evidenceLog
+    });
+
+    if (result.message !== undefined && result.message.length > 0) {
+      console.log(result.message);
+    }
+
+    if (result.ok) {
+      console.log(
+        `completed: session=${result.sessionId} macToolCalls=${result.macToolCallCount} macToolFailures=${result.macToolFailureCount}`
+      );
+      evidenceLog.write("run.completed", {
+        status: "succeeded",
+        sessionId: result.sessionId,
+        macToolCallCount: result.macToolCallCount,
+        macToolFailureCount: result.macToolFailureCount
+      });
+      return 0;
+    }
+
+    console.error(
+      `failed: ${result.reason} session=${result.sessionId} macToolCalls=${result.macToolCallCount} macToolFailures=${result.macToolFailureCount}`
+    );
+    if (result.error !== undefined) {
+      console.error(`${result.error.code}: ${result.error.message}`);
+    }
+    evidenceLog.write("run.completed", {
+      status: "failed",
+      reason: result.reason,
+      sessionId: result.sessionId,
+      macToolCallCount: result.macToolCallCount,
+      macToolFailureCount: result.macToolFailureCount,
+      error: result.error
+    });
+    return 1;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Failed to run Eve session: ${message}`);
+    if (eveServerPlan.kind === "external") {
+      console.error(
+        "Make sure the Eve host is reachable or unset RANGENT_EVE_HOST to let Rangent manage a local Eve server."
+      );
+    }
+    evidenceLog.write("run.completed", {
+      status: "failed",
+      reason: "eve_unreachable",
+      error: { message }
+    });
+    return 1;
+  } finally {
+    await eveServer?.close();
+  }
 }
 
 export function buildTaskRunnerEnv(
@@ -152,8 +223,8 @@ export function buildTaskRunnerEnv(
   const nextEnv: CliEnv = { ...env };
   const envFile = nextEnv.RANGENT_ENV_FILE ?? DEFAULT_ENV_FILE;
   loadEnvFile(envFile, nextEnv);
-  nextEnv[RANGENT_TASK_PROMPT_ENV] = task;
-  nextEnv[RANGENT_TASK_EXPECT_MAC_TOOL_ENV] = expectMacTool ? "1" : "0";
+  nextEnv.RANGENT_TASK_PROMPT = task;
+  nextEnv.RANGENT_TASK_EXPECT_MAC_TOOL = expectMacTool ? "1" : "0";
   return nextEnv;
 }
 
@@ -218,36 +289,23 @@ async function readBridgePermissions(env: CliEnv): Promise<PermissionStatus> {
   return result as PermissionStatus;
 }
 
-function runEveTask(env: CliEnv) {
-  return new Promise<number>((resolve) => {
-    const [command, ...args] = EVE_COMMAND;
-    const child = spawn(command, args, {
-      cwd: REPO_ROOT,
-      env,
-      stdio: "inherit"
-    });
-
-    child.once("error", (error) => {
-      console.error(`Failed to start Eve task runner: ${error.message}`);
-      resolve(1);
-    });
-
-    child.once("exit", (code, signal) => {
-      if (signal !== null) {
-        console.error(`Eve task runner exited from signal ${signal}.`);
-        resolve(1);
-        return;
-      }
-
-      resolve(code ?? 1);
-    });
-  });
+export function resolveEveServerPlan(env: CliEnv): EveServerPlan {
+  const host = env.RANGENT_EVE_HOST?.trim();
+  return host === undefined || host.length === 0
+    ? { kind: "managed" }
+    : { kind: "external", host };
 }
 
-function printDryRun(task: string, env: CliEnv) {
+function printDryRun(task: string, env: CliEnv, eveServerPlan: EveServerPlan) {
   console.log("Rangent task dry run");
   console.log(`task: ${task}`);
-  console.log(`eve: ${formatEveCommand()}`);
+  console.log(
+    `eve host: ${
+      eveServerPlan.kind === "external"
+        ? eveServerPlan.host
+        : "managed local dev server"
+    }`
+  );
   console.log(
     `env: AI_GATEWAY_API_KEY=${formatSet(env.AI_GATEWAY_API_KEY)} VERCEL_OIDC_TOKEN=${formatSet(
       env.VERCEL_OIDC_TOKEN
@@ -285,8 +343,190 @@ function formatBoolean(value: unknown) {
   return value === true ? "true" : value === false ? "false" : "unknown";
 }
 
-function formatEveCommand() {
-  return EVE_COMMAND.join(" ");
+interface ActiveEveServer {
+  host: string;
+  managed: boolean;
+  close(): Promise<void>;
+}
+
+async function startEveServer(
+  plan: EveServerPlan,
+  env: CliEnv
+): Promise<ActiveEveServer> {
+  if (plan.kind === "external") {
+    return {
+      host: plan.host,
+      managed: false,
+      close: async () => undefined
+    };
+  }
+
+  const port = await getAvailablePort();
+  const host = `http://127.0.0.1:${port}`;
+  const child = spawn(
+    "corepack",
+    [
+      "pnpm",
+      "--filter",
+      "@rangent/eve-agent",
+      "exec",
+      "eve",
+      "dev",
+      "--no-ui",
+      "--port",
+      String(port)
+    ],
+    {
+      cwd: REPO_ROOT,
+      env,
+      stdio: ["ignore", "pipe", "pipe"]
+    }
+  );
+
+  let childError: Error | undefined;
+  child.once("error", (error) => {
+    childError = error;
+  });
+
+  let recentOutput = "";
+  const rememberOutput = (chunk: Buffer) => {
+    recentOutput = `${recentOutput}${chunk.toString("utf8")}`.slice(-4_000);
+    if (env.RANGENT_EVE_SERVER_LOGS === "1") {
+      process.stderr.write(chunk);
+    }
+  };
+  child.stdout.on("data", rememberOutput);
+  child.stderr.on("data", rememberOutput);
+
+  try {
+    await waitForEveHealth(
+      host,
+      child,
+      () => recentOutput,
+      () => childError
+    );
+  } catch (error) {
+    await stopManagedEveServer(child);
+    throw error;
+  }
+
+  return {
+    host,
+    managed: true,
+    close: () => stopManagedEveServer(child)
+  };
+}
+
+function getAvailablePort() {
+  return new Promise<number>((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        server.close(() => reject(new Error("Could not allocate an Eve port")));
+        return;
+      }
+
+      server.close(() => resolve(address.port));
+    });
+  });
+}
+
+async function waitForEveHealth(
+  host: string,
+  child: ChildProcess,
+  recentOutput: () => string,
+  childError: () => Error | undefined
+) {
+  const deadline = Date.now() + EVE_HEALTH_TIMEOUT_MS;
+
+  while (Date.now() < deadline) {
+    const startupError = childError();
+    if (startupError !== undefined) {
+      throw new Error(
+        `Managed Eve server failed to start: ${
+          startupError.message
+        }.${formatRecentOutput(recentOutput())}`
+      );
+    }
+
+    if (child.exitCode !== null) {
+      throw new Error(
+        `Managed Eve server exited before health check passed.${formatRecentOutput(
+          recentOutput()
+        )}`
+      );
+    }
+
+    try {
+      const response = await fetch(`${host}/eve/v1/health`);
+      if (response.ok) {
+        return;
+      }
+    } catch {
+      // Server is still starting.
+    }
+
+    await delay(250);
+  }
+
+  throw new Error(
+    `Timed out waiting for managed Eve server at ${host}.${formatRecentOutput(
+      recentOutput()
+    )}`
+  );
+}
+
+export function stopManagedEveServer(
+  child: ChildProcess,
+  escalationMs = 2_000,
+  forceKillMs = 2_000
+) {
+  return new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve();
+      return;
+    }
+
+    let settled = false;
+    const timers: NodeJS.Timeout[] = [];
+    const settle = () => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+      child.off("exit", settle);
+      child.off("error", settle);
+      resolve();
+    };
+
+    const sigtermTimer = setTimeout(() => {
+      child.kill("SIGTERM");
+    }, escalationMs);
+    const sigkillTimer = setTimeout(() => {
+      child.kill("SIGKILL");
+      settle();
+    }, escalationMs + forceKillMs);
+    timers.push(sigtermTimer, sigkillTimer);
+    sigtermTimer.unref?.();
+    sigkillTimer.unref?.();
+    child.once("exit", settle);
+    child.once("error", settle);
+    child.kill("SIGINT");
+  });
+}
+
+function delay(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatRecentOutput(output: string) {
+  return output.length === 0 ? "" : ` Recent Eve output:\n${output}`;
 }
 
 function isDirectInvocation() {

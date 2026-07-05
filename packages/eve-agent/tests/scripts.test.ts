@@ -35,7 +35,8 @@ describe("Rangent operational scripts", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("Rangent task dry run");
     expect(result.stdout).toContain("open TextEdit and write a note");
-    expect(result.stdout).toContain("eve eval task-runner");
+    expect(result.stdout).toContain("eve host:");
+    expect(result.stdout).not.toContain("eve eval task-runner");
     expect(result.stdout).not.toContain("secret-dry-run-key");
   });
 
