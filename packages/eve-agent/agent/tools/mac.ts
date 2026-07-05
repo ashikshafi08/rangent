@@ -52,7 +52,7 @@ export function resolveMacCallLeaseId(leaseId?: string) {
 
 export default defineTool({
   description:
-    "Call one generic Rangent Mac bridge primitive with JSON params. Observe before mutation and verify after mutation.",
+    "Call one generic Rangent Mac bridge primitive with JSON params. Observe before mutation and verify after mutation. Param shapes: apps.open/apps.activate { bundleIdentifier }, input.click { x, y }, input.type { text }, input.hotkey { keys }, files.read/verify.fileExists { path }, files.write { path, text }.",
   inputSchema: macInputSchema,
   async execute(input) {
     const method = parseMacToolMethod(input.method);

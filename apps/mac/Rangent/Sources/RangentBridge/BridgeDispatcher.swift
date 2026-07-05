@@ -276,13 +276,14 @@ public final class BridgeDispatcher: Sendable {
     }
 
     private func bundleIdentifier(from request: BridgeRequest) -> String? {
-        guard case let .string(bundleIdentifier) = request.params["bundleIdentifier"],
-              !bundleIdentifier.isEmpty
-        else {
-            return nil
+        for key in ["bundleIdentifier", "bundleId"] {
+            if case let .string(bundleIdentifier) = request.params[key],
+               !bundleIdentifier.isEmpty {
+                return bundleIdentifier
+            }
         }
 
-        return bundleIdentifier
+        return nil
     }
 
     private func frontmostBundleIdentifier() -> String? {
@@ -340,15 +341,17 @@ public final class BridgeDispatcher: Sendable {
             return nil
         }
 
-        return path
+        return (path as NSString).expandingTildeInPath
     }
 
     private func fileText(from request: BridgeRequest) -> String? {
-        guard case let .string(text) = request.params["text"] else {
-            return nil
+        for key in ["text", "content"] {
+            if case let .string(text) = request.params[key] {
+                return text
+            }
         }
 
-        return text
+        return nil
     }
 
     private func missingBundleIdentifierResponse(id: String) -> BridgeResponse {

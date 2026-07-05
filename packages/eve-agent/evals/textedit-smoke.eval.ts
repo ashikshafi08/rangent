@@ -2,7 +2,7 @@ import { defineEval } from "eve/evals";
 import type { MacToolMethod } from "../src/planner-contract.js";
 
 export const TEXTEDIT_SMOKE_PROMPT =
-  "Open TextEdit, type 'Rangent can control the Mac', write the same text to ~/RangentDemo/textedit-smoke.txt, and verify the file exists.";
+  "Using only the mac tool, call permissions.status, open TextEdit with apps.open, activate it with apps.activate, type 'Rangent can control the Mac' with input.type, write the same text to ~/RangentDemo/textedit-smoke.txt with files.write, and verify the file exists with verify.fileExists. Use bundleIdentifier, text, and path params.";
 
 export const TEXTEDIT_SMOKE_EXPECTED_EVIDENCE = [
   "permissions.status",

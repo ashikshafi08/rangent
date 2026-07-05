@@ -255,6 +255,81 @@ final class BridgeDispatcherFileTests: XCTestCase {
         XCTAssertEqual(fileAdapter.existsChecks, [path])
     }
 
+    func testFilesWriteAcceptsContentAlias() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        let path = allowedRoot.appendingPathComponent("file.txt").path
+        let fileAdapter = SpyFileAdapter()
+        let dispatcher = BridgeDispatcher(
+            fileAdapter: fileAdapter,
+            leaseResolver: { leaseId in
+                leaseId == "lease_files"
+                    ? makeFileLease(allowedMethods: ["files.write"], allowedPathRoots: [allowedRoot.path])
+                    : nil
+            }
+        )
+        let request = BridgeRequest(
+            id: "req_write",
+            method: "files.write",
+            leaseId: "lease_files",
+            params: [
+                "path": .string(path),
+                "content": .string("hello from content")
+            ]
+        )
+
+        let response = dispatcher.handle(request)
+
+        XCTAssertEqual(response, BridgeResponse.success(id: "req_write", result: .object([
+            "written": .bool(true),
+            "path": .string(path)
+        ])))
+        XCTAssertEqual(fileAdapter.writes, [FileWrite(path: path, text: "hello from content")])
+    }
+
+    func testFileMethodsExpandTildeBeforeAuthorityAndAdapterCalls() throws {
+        let homeRoot = try makeTemporaryHomeDirectory()
+        let path = homeRoot.appendingPathComponent("file.txt").path
+        let tildeRoot = "~/" + homeRoot.lastPathComponent
+        let tildePath = tildeRoot + "/file.txt"
+        let fileAdapter = SpyFileAdapter()
+        fileAdapter.writeResult = true
+        fileAdapter.readResults[path] = "hello from expanded path"
+        fileAdapter.existsResults[path] = true
+        let dispatcher = BridgeDispatcher(
+            fileAdapter: fileAdapter,
+            leaseResolver: { leaseId in
+                leaseId == "lease_files"
+                    ? makeFileLease(
+                        allowedMethods: ["files.write", "files.read", "verify.fileExists"],
+                        allowedPathRoots: [homeRoot.path]
+                    )
+                    : nil
+            }
+        )
+
+        let responses = fileRequests(leaseId: "lease_files", path: tildePath).map { dispatcher.handle($0) }
+
+        XCTAssertEqual(responses, [
+            BridgeResponse.success(id: "req_write", result: .object([
+                "written": .bool(true),
+                "path": .string(path)
+            ])),
+            BridgeResponse.success(id: "req_read", result: .object([
+                "text": .string("hello from expanded path"),
+                "path": .string(path)
+            ])),
+            BridgeResponse.success(id: "req_exists", result: .object([
+                "exists": .bool(true),
+                "path": .string(path)
+            ]))
+        ])
+        XCTAssertEqual(fileAdapter.writes, [FileWrite(path: path, text: "hello")])
+        XCTAssertEqual(fileAdapter.reads, [path])
+        XCTAssertEqual(fileAdapter.existsChecks, [path])
+    }
+
     func testAdapterThrownErrorReturnsRecoverableRedactedFileError() throws {
         let tempDirectory = try makeTemporaryDirectory()
         let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
@@ -298,6 +373,18 @@ final class BridgeDispatcherFileTests: XCTestCase {
 
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "RangentBridgeDispatcherFileTests-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return directory
+    }
+
+    private func makeTemporaryHomeDirectory() throws -> URL {
+        let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "RangentBridgeDispatcherFileTests-\(UUID().uuidString)",
             isDirectory: true
         )

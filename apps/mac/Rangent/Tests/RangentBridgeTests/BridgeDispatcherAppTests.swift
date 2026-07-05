@@ -312,6 +312,30 @@ final class BridgeDispatcherAppTests: XCTestCase {
         XCTAssertEqual(appAdapter.openedBundleIdentifiers, ["com.example.App"])
     }
 
+    func testAppsOpenAcceptsBundleIdAliasWithScopedLease() {
+        let appAdapter = SpyAppAdapter()
+        appAdapter.openResults["com.example.App"] = true
+        let dispatcher = BridgeDispatcher(
+            appAdapter: appAdapter,
+            leaseResolver: { leaseId in
+                leaseId == "lease_open"
+                    ? makeLease(allowedMethods: ["apps.open"], allowedApps: ["com.example.App"])
+                    : nil
+            }
+        )
+        let request = BridgeRequest(
+            id: "req_open",
+            method: "apps.open",
+            leaseId: "lease_open",
+            params: ["bundleId": .string("com.example.App")]
+        )
+
+        let response = dispatcher.handle(request)
+
+        XCTAssertEqual(response, BridgeResponse.success(id: "req_open", result: .object(["opened": .bool(true)])))
+        XCTAssertEqual(appAdapter.openedBundleIdentifiers, ["com.example.App"])
+    }
+
     func testAppsActivateWithScopedLeaseReturnsAdapterResult() {
         let appAdapter = SpyAppAdapter()
         appAdapter.activateResults["com.example.App"] = true
@@ -328,6 +352,30 @@ final class BridgeDispatcherAppTests: XCTestCase {
             method: "apps.activate",
             leaseId: "lease_activate",
             params: ["bundleIdentifier": .string("com.example.App")]
+        )
+
+        let response = dispatcher.handle(request)
+
+        XCTAssertEqual(response, BridgeResponse.success(id: "req_activate", result: .object(["activated": .bool(true)])))
+        XCTAssertEqual(appAdapter.activatedBundleIdentifiers, ["com.example.App"])
+    }
+
+    func testAppsActivateAcceptsBundleIdAliasWithScopedLease() {
+        let appAdapter = SpyAppAdapter()
+        appAdapter.activateResults["com.example.App"] = true
+        let dispatcher = BridgeDispatcher(
+            appAdapter: appAdapter,
+            leaseResolver: { leaseId in
+                leaseId == "lease_activate"
+                    ? makeLease(allowedMethods: ["apps.activate"], allowedApps: ["com.example.App"])
+                    : nil
+            }
+        )
+        let request = BridgeRequest(
+            id: "req_activate",
+            method: "apps.activate",
+            leaseId: "lease_activate",
+            params: ["bundleId": .string("com.example.App")]
         )
 
         let response = dispatcher.handle(request)
