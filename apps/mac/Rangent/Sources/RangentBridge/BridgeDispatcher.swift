@@ -37,6 +37,10 @@ public final class BridgeDispatcher: Sendable {
                 "accessibilityTrusted": .bool(status.accessibilityTrusted),
                 "screenRecordingGranted": .bool(status.screenRecordingGranted)
             ]))
+        case "ax.inspect":
+            return .success(id: request.id, result: AccessibilityAdapter().inspectFrontmost())
+        case "screen.capture":
+            return .success(id: request.id, result: ScreenAdapter().captureStatus())
         case "apps.frontmost":
             return .success(id: request.id, result: .object(appAdapter.frontmost()))
         case "apps.listRunning":

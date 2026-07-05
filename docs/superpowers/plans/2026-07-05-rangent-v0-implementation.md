@@ -2032,26 +2032,56 @@ public final class AccessibilityAdapter {
     public init() {}
 
     public func inspectFrontmost() -> JSONValue {
-        guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else {
+        guard AXIsProcessTrusted() else {
             return .object(["trusted": .bool(false)])
         }
 
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        var focused: CFTypeRef?
-        AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focused)
-
-        guard let focusedElement = focused else {
-            return .object(["trusted": .bool(true), "focused": .null])
+        guard let app = NSWorkspace.shared.frontmostApplication else {
+            return .object([
+                "trusted": .bool(true),
+                "frontmostBundleId": .null,
+                "focused": .null
+            ])
         }
 
-        var role: CFTypeRef?
-        AXUIElementCopyAttributeValue(focusedElement as! AXUIElement, kAXRoleAttribute as CFString, &role)
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        var focusedValue: CFTypeRef?
+        let focusedResult = AXUIElementCopyAttributeValue(
+            axApp,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedValue
+        )
+
+        guard focusedResult == .success, let focusedElement = axElement(from: focusedValue) else {
+            return .object([
+                "trusted": .bool(true),
+                "frontmostBundleId": .string(app.bundleIdentifier ?? ""),
+                "focused": .null
+            ])
+        }
+
+        var roleValue: CFTypeRef?
+        let roleResult = AXUIElementCopyAttributeValue(
+            focusedElement,
+            kAXRoleAttribute as CFString,
+            &roleValue
+        )
+        let role = roleResult == .success ? roleValue as? String : nil
 
         return .object([
             "trusted": .bool(true),
             "frontmostBundleId": .string(app.bundleIdentifier ?? ""),
-            "focusedRole": .string((role as? String) ?? "")
+            "focusedRole": .string(role ?? "")
         ])
+    }
+
+    private func axElement(from value: CFTypeRef?) -> AXUIElement? {
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+
+        // Swift cannot conditionally cast AX CoreFoundation values; the type ID check above guards this conversion.
+        return (value as! AXUIElement)
     }
 }
 ```
