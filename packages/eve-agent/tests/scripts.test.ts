@@ -7,6 +7,38 @@ import { describe, expect, it } from "vitest";
 const repoRoot = path.resolve(process.cwd(), "../..");
 
 describe("Rangent operational scripts", () => {
+  it("root package exposes pnpm rangent as the generic task runner", () => {
+    const rootPackageJson = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")
+    ) as { scripts?: Record<string, string> };
+
+    expect(rootPackageJson.scripts?.rangent ?? "").toContain(
+      "packages/eve-agent/src/rangent-cli.ts"
+    );
+  });
+
+  it("pnpm rangent dry-runs a user task without leaking credentials", () => {
+    const result = spawnSync(
+      "corepack",
+      ["pnpm", "rangent", "--dry-run", "open TextEdit and write a note"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          AI_GATEWAY_API_KEY: "secret-dry-run-key",
+          RANGENT_BRIDGE_SOCKET: "/tmp/rangent-dry-run.sock"
+        }
+      }
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Rangent task dry run");
+    expect(result.stdout).toContain("open TextEdit and write a note");
+    expect(result.stdout).toContain("eve eval task-runner");
+    expect(result.stdout).not.toContain("secret-dry-run-key");
+  });
+
   it("package script has valid shell syntax", () => {
     const result = spawnSync("bash", ["-n", scriptPath("package-rangent-app.sh")], {
       encoding: "utf8"
