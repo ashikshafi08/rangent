@@ -22,6 +22,52 @@ describe("bridge protocol", () => {
     expect(request.method).toBe("apps.frontmost");
   });
 
+  it("rejects invalid bridge request wire shapes", () => {
+    expect(
+      BridgeRequestSchema.safeParse({
+        id: "req_missing_params",
+        method: "apps.frontmost"
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeRequestSchema.safeParse({
+        id: "",
+        method: "apps.frontmost",
+        params: {}
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeRequestSchema.safeParse({
+        id: "req_empty_method",
+        method: "",
+        params: {}
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeRequestSchema.safeParse({
+        id: "req_empty_lease",
+        method: "apps.frontmost",
+        leaseId: "",
+        params: {}
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeRequestSchema.safeParse({
+        id: "req_unknown",
+        method: "apps.frontmost",
+        params: {},
+        extra: true
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeRequestSchema.safeParse({
+        id: "req_array_params",
+        method: "apps.frontmost",
+        params: []
+      }).success
+    ).toBe(false);
+  });
+
   it("parses a recoverable permission failure", () => {
     const response = BridgeResponseSchema.parse({
       id: "req_2",
@@ -34,6 +80,53 @@ describe("bridge protocol", () => {
     });
 
     expect(response.ok).toBe(false);
+  });
+
+  it("rejects invalid bridge response wire shapes", () => {
+    expect(
+      BridgeResponseSchema.safeParse({
+        id: "req_unknown",
+        ok: true,
+        result: {},
+        extra: true
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeResponseSchema.safeParse({
+        id: "req_unexpected_error",
+        ok: true,
+        result: {},
+        error: {
+          code: "permission_denied",
+          message: "Accessibility permission is required",
+          recoverable: true
+        }
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeResponseSchema.safeParse({
+        id: "req_error_extra",
+        ok: false,
+        error: {
+          code: "permission_denied",
+          message: "Accessibility permission is required",
+          recoverable: true,
+          extra: true
+        }
+      }).success
+    ).toBe(false);
+    expect(
+      BridgeResponseSchema.safeParse({
+        id: "req_unexpected_result",
+        ok: false,
+        error: {
+          code: "permission_denied",
+          message: "Accessibility permission is required",
+          recoverable: true
+        },
+        result: {}
+      }).success
+    ).toBe(false);
   });
 
   it("accepts nested JSON values in request params and response result", () => {

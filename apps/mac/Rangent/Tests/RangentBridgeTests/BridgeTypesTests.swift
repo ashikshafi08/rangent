@@ -13,6 +13,15 @@ final class BridgeTypesTests: XCTestCase {
         XCTAssertEqual(request.method, "apps.frontmost")
     }
 
+    func testRejectsInvalidBridgeRequestWireShapes() {
+        assertRequestDecodeThrows(#"{"id":"","method":"apps.frontmost","params":{}}"#)
+        assertRequestDecodeThrows(#"{"id":"req_1","method":"","params":{}}"#)
+        assertRequestDecodeThrows(#"{"id":"req_1","method":"apps.frontmost","leaseId":"","params":{}}"#)
+        assertRequestDecodeThrows(#"{"id":"req_1","method":"apps.frontmost"}"#)
+        assertRequestDecodeThrows(#"{"id":"req_1","method":"apps.frontmost","params":[]}"#)
+        assertRequestDecodeThrows(#"{"id":"req_1","method":"apps.frontmost","params":{},"extra":true}"#)
+    }
+
     func testEncodesPlainJsonResponse() throws {
         let response = BridgeResponse.success(id: "req_1", result: .object(["status": .string("ok")]))
         let data = try JSONEncoder().encode(response)
@@ -21,6 +30,32 @@ final class BridgeTypesTests: XCTestCase {
         XCTAssertEqual(object["id"] as? String, "req_1")
         XCTAssertEqual(object["ok"] as? Bool, true)
         XCTAssertEqual((object["result"] as? [String: Any])?["status"] as? String, "ok")
+    }
+
+    func testRejectsInvalidBridgeResponseWireShapes() {
+        assertResponseDecodeThrows(#"{"id":"","ok":true,"result":{}}"#)
+        assertResponseDecodeThrows(#"{"id":"req_1","ok":true,"result":{},"extra":true}"#)
+        assertResponseDecodeThrows(#"{"id":"req_1","ok":true,"result":{},"error":{"code":"x","message":"x","recoverable":false}}"#)
+        assertResponseDecodeThrows(#"{"id":"req_1","ok":false,"error":{"code":"","message":"x","recoverable":false}}"#)
+        assertResponseDecodeThrows(#"{"id":"req_1","ok":false,"error":{"code":"x","message":"","recoverable":false}}"#)
+        assertResponseDecodeThrows(#"{"id":"req_1","ok":false,"error":{"code":"x","message":"x","recoverable":false,"extra":true}}"#)
+        assertResponseDecodeThrows(#"{"id":"req_1","ok":false,"error":{"code":"x","message":"x","recoverable":false},"result":{}}"#)
+    }
+
+    private func assertRequestDecodeThrows(_ json: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(
+            try JSONDecoder().decode(BridgeRequest.self, from: json.data(using: .utf8)!),
+            file: file,
+            line: line
+        )
+    }
+
+    private func assertResponseDecodeThrows(_ json: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(
+            try JSONDecoder().decode(BridgeResponse.self, from: json.data(using: .utf8)!),
+            file: file,
+            line: line
+        )
     }
 }
 
