@@ -4,11 +4,14 @@ import Foundation
 public enum BridgeServerError: Error, Equatable {
     case socketFailed(Int32)
     case bindFailed(Int32)
+    case chmodFailed(Int32)
     case listenFailed(Int32)
     case pathTooLong(String)
 }
 
 public final class BridgeServer {
+    private static let maxRequestLineBytes = 1_048_576
+
     private let socketPath: String
     private let dispatcher: BridgeDispatcher
     private var socketFd: Int32 = -1
@@ -61,6 +64,12 @@ public final class BridgeServer {
             throw BridgeServerError.bindFailed(errno)
         }
 
+        guard chmod(socketPath, mode_t(0o600)) == 0 else {
+            let chmodErrno = errno
+            closeServerSocket()
+            throw BridgeServerError.chmodFailed(chmodErrno)
+        }
+
         guard listen(socketFd, 16) == 0 else {
             closeServerSocket()
             throw BridgeServerError.listenFailed(errno)
@@ -101,10 +110,21 @@ public final class BridgeServer {
         defer { close(clientFd) }
         disableSigPipe(clientFd: clientFd)
 
-        guard let requestData = readLineData(clientFd: clientFd) else {
+        let requestData: Data
+        switch readLineData(clientFd: clientFd) {
+        case let .data(data):
+            requestData = data
+        case .empty:
             writeResponse(.failure(id: "unknown", error: BridgeError(
                 code: "empty_request",
                 message: "No JSON request line was received",
+                recoverable: true
+            )), clientFd: clientFd)
+            return
+        case .tooLarge:
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "request_too_large",
+                message: "Request line exceeded the maximum bridge frame size",
                 recoverable: true
             )), clientFd: clientFd)
             return
@@ -122,7 +142,13 @@ public final class BridgeServer {
         }
     }
 
-    private static func readLineData(clientFd: Int32) -> Data? {
+    private enum RequestLineReadResult {
+        case data(Data)
+        case empty
+        case tooLarge
+    }
+
+    private static func readLineData(clientFd: Int32) -> RequestLineReadResult {
         var data = Data()
         var byte: UInt8 = 0
 
@@ -134,10 +160,13 @@ public final class BridgeServer {
             if byte == 10 {
                 break
             }
+            if data.count == maxRequestLineBytes {
+                return .tooLarge
+            }
             data.append(byte)
         }
 
-        return data.isEmpty ? nil : data
+        return data.isEmpty ? .empty : .data(data)
     }
 
     private static func disableSigPipe(clientFd: Int32) {
