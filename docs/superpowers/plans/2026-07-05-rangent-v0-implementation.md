@@ -1,0 +1,1886 @@
+# Rangent v0 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build a first PR that proves an Eve agent can operate a real Mac through a native Swift bridge using generic primitives.
+
+**Architecture:** TypeScript packages define the protocol, Eve tool wrappers, and bridge client. A signed Swift macOS app owns the local Unix socket bridge, macOS permissions, primitive adapters, authority kernel, and audit log. GPT-5.5 plans through Eve; the bridge only performs mechanical actions inside a lease.
+
+**Tech Stack:** Node.js 22, pnpm, TypeScript, zod, Vitest, Eve, Swift, Swift Package Manager, AppKit, ApplicationServices Accessibility, ScreenCaptureKit, CoreGraphics, FileManager.
+
+---
+
+## File Structure
+
+- Create: `README.md` - product overview and local dev commands.
+- Create: `AGENTS.md` - repository-specific agent rules.
+- Create: `.gitignore` - Node, Swift, Xcode, and local artifact ignores.
+- Create: `package.json` - root pnpm scripts.
+- Create: `pnpm-workspace.yaml` - workspace packages.
+- Create: `tsconfig.base.json` - shared TypeScript settings.
+- Create: `packages/protocol/src/bridge.ts` - JSON-RPC request/response schemas.
+- Create: `packages/protocol/src/lease.ts` - lease and authority schemas.
+- Create: `packages/protocol/src/tool-result.ts` - result evidence schemas.
+- Create: `packages/protocol/src/index.ts` - public exports.
+- Create: `packages/protocol/tests/bridge.test.ts` - schema tests.
+- Create: `packages/eve-agent/src/bridge-client.ts` - Unix socket bridge client.
+- Create: `packages/eve-agent/src/planner-contract.ts` - tool descriptions and invariant text.
+- Create: `packages/eve-agent/agent/agent.ts` - Eve agent entrypoint.
+- Create: `packages/eve-agent/agent/instructions.md` - agent instructions.
+- Create: `packages/eve-agent/agent/tools/mac.ts` - Eve tool wrappers.
+- Create: `packages/eve-agent/agent/hooks/audit.ts` - stream/audit hook.
+- Create: `packages/eve-agent/evals/textedit-smoke.eval.ts` - local smoke eval.
+- Create: `apps/mac/Rangent/Package.swift` - Swift package.
+- Create: `apps/mac/Rangent/Sources/RangentApp/RangentApp.swift` - macOS app shell.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/BridgeServer.swift` - Unix socket JSON-RPC server.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/BridgeTypes.swift` - Swift request/response models.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/AuthorityKernel.swift` - lease enforcement.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/AuditLog.swift` - redacted append-only audit.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/PermissionsAdapter.swift` - TCC status.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/AppAdapter.swift` - app and window primitives.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/ScreenAdapter.swift` - screenshots.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/AccessibilityAdapter.swift` - AX inspection.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/InputAdapter.swift` - click, type, hotkey.
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/FileAdapter.swift` - selected-folder file operations.
+- Create: `apps/mac/Rangent/Tests/RangentBridgeTests/BridgeTypesTests.swift` - Swift parsing tests.
+- Create: `apps/mac/Rangent/Tests/RangentBridgeTests/AuthorityKernelTests.swift` - policy tests.
+
+## Commit Plan
+
+### Task 1: Initialize Repository Docs And Tooling
+
+**Commit:** `chore: initialize rangent repository`
+
+**Files:**
+- Create: `README.md`
+- Create: `AGENTS.md`
+- Create: `.gitignore`
+- Create: `package.json`
+- Create: `pnpm-workspace.yaml`
+- Create: `tsconfig.base.json`
+- Track existing: `docs/product/v0-design.md`
+- Track existing: `docs/superpowers/specs/2026-07-05-rangent-resident-mac-pa-design.md`
+- Track existing: `docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md`
+
+- [ ] **Step 1: Initialize git**
+
+Run:
+
+```bash
+git init
+```
+
+Expected: the repository has a `.git` directory.
+
+- [ ] **Step 2: Create root files**
+
+Create `package.json`:
+
+```json
+{
+  "name": "rangent",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "dev:eve": "pnpm --filter @rangent/eve-agent dev",
+    "dev:mac": "swift run --package-path apps/mac/Rangent RangentBridgeDev"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "tsx": "^4.19.0",
+    "vitest": "^3.0.0"
+  }
+}
+```
+
+Create `pnpm-workspace.yaml`:
+
+```yaml
+packages:
+  - "packages/*"
+```
+
+Create `tsconfig.base.json`:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true
+  }
+}
+```
+
+Create `.gitignore`:
+
+```gitignore
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+.env
+.DS_Store
+.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+Rangent.audit.jsonl
+```
+
+Create `README.md`:
+
+```markdown
+# Rangent
+
+Rangent is a voice-first resident Mac PA. Eve owns durable agent sessions and planning. A native Swift bridge owns macOS mechanics.
+
+Core law:
+
+> Tools own mechanics. The agent owns intent, target selection, sequencing, verification, and recovery.
+
+## v0 Demo
+
+The first demo opens TextEdit, types bounded text, writes or saves a file in an allowed demo folder, verifies the result, and reports evidence.
+```
+
+Create `AGENTS.md`:
+
+```markdown
+# Rangent Agent Rules
+
+- Do not add workflow-specific tools.
+- Keep Mac tools generic and mechanical.
+- Every mutating primitive must pass through the authority kernel.
+- The agent owns intent, target selection, sequencing, verification, and recovery.
+- Do not claim a Mac action succeeded without bridge evidence.
+```
+
+- [ ] **Step 3: Install dependencies**
+
+Run:
+
+```bash
+pnpm install
+```
+
+Expected: `pnpm-lock.yaml` is created.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add README.md AGENTS.md .gitignore package.json pnpm-workspace.yaml tsconfig.base.json pnpm-lock.yaml docs/product docs/superpowers
+git commit -m "chore: initialize rangent repository"
+```
+
+### Task 2: Record Architecture Decisions
+
+**Commit:** `docs: record bridge-first architecture decisions`
+
+**Files:**
+- Create: `docs/adr/0001-real-macos-bridge-first.md`
+- Create: `docs/adr/0002-eve-plus-swift-runtime.md`
+- Create: `docs/adr/0003-generic-tools-only.md`
+
+- [ ] **Step 1: Write ADRs**
+
+Create `docs/adr/0001-real-macos-bridge-first.md`:
+
+```markdown
+# ADR 0001: Real macOS Bridge First
+
+## Decision
+
+Rangent v0 uses a real Swift macOS bridge instead of a fake bridge.
+
+## Reason
+
+The main product risk is whether an agent can use generic primitives against real macOS state: TCC permissions, focus, windows, screenshots, Accessibility trees, and input events. A fake bridge would test syntax but not the product.
+
+## Consequences
+
+- The first PR includes real app activation, typing, clicking, file writes, and verification.
+- The bridge owns macOS mechanics and permissions.
+- The first PR excludes live voice capture to keep the review focused.
+```
+
+Create `docs/adr/0002-eve-plus-swift-runtime.md`:
+
+```markdown
+# ADR 0002: Eve Plus Swift Runtime
+
+## Decision
+
+Eve owns durable sessions, streaming, tools, traces, hooks, and evals. Swift owns local macOS mechanics.
+
+## Reason
+
+Eve is well-shaped for long-running agent sessions and streaming tool use. Swift is the correct boundary for Accessibility, ScreenCaptureKit, AppKit, CoreGraphics, and local file access.
+
+## Consequences
+
+- TypeScript tools call a local bridge client.
+- The Swift app exposes a Unix domain socket JSON-RPC bridge.
+- macOS permissions attach to the resident app identity.
+```
+
+Create `docs/adr/0003-generic-tools-only.md`:
+
+```markdown
+# ADR 0003: Generic Tools Only
+
+## Decision
+
+Rangent exposes primitive Mac tools, not workflow tools.
+
+## Reason
+
+The product should preserve agency in the model. Workflows should emerge from observation, target selection, sequencing, verification, and recovery.
+
+## Consequences
+
+- Allowed: observe, launch, activate, inspect, capture, click, type, hotkey, read, write, verify.
+- Rejected: clean downloads, organize browser tabs, research papers, send email, book meetings.
+- Raw shell and blanket AppleScript wait until the authority kernel can scope and verify them.
+```
+
+- [ ] **Step 2: Commit**
+
+```bash
+git add docs/adr
+git commit -m "docs: record bridge-first architecture decisions"
+```
+
+### Task 3: Define Shared Protocol Schemas
+
+**Commit:** `feat(protocol): define bridge message contract`
+
+**Files:**
+- Create: `packages/protocol/package.json`
+- Create: `packages/protocol/tsconfig.json`
+- Create: `packages/protocol/src/bridge.ts`
+- Create: `packages/protocol/src/lease.ts`
+- Create: `packages/protocol/src/tool-result.ts`
+- Create: `packages/protocol/src/index.ts`
+- Create: `packages/protocol/tests/bridge.test.ts`
+
+- [ ] **Step 1: Add package config**
+
+Create `packages/protocol/package.json`:
+
+```json
+{
+  "name": "@rangent/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0",
+    "typescript": "^5.8.0"
+  }
+}
+```
+
+Create `packages/protocol/tsconfig.json`:
+
+```json
+{
+  "extends": "../../tsconfig.base.json",
+  "include": ["src", "tests"]
+}
+```
+
+- [ ] **Step 2: Add schemas**
+
+Create `packages/protocol/src/lease.ts`:
+
+```ts
+import { z } from "zod";
+
+export const LeaseModeSchema = z.enum(["normal", "sudo"]);
+
+export const LeaseSchema = z.object({
+  id: z.string().min(1),
+  mode: LeaseModeSchema,
+  subject: z.string().min(1),
+  intent: z.string().min(1),
+  allowedMethods: z.array(z.string().min(1)),
+  allowedApps: z.array(z.string().min(1)).default([]),
+  allowedPathRoots: z.array(z.string().min(1)).default([]),
+  createdFromTranscript: z.string().min(1),
+  expiresAt: z.string().datetime(),
+  revoked: z.boolean().default(false)
+});
+
+export type Lease = z.infer<typeof LeaseSchema>;
+```
+
+Create `packages/protocol/src/tool-result.ts`:
+
+```ts
+import { z } from "zod";
+
+export const ToolStatusSchema = z.enum(["executed", "denied", "failed", "needs_permission"]);
+
+export const ToolResultSchema = z.object({
+  requestId: z.string().min(1),
+  leaseId: z.string().min(1),
+  method: z.string().min(1),
+  status: ToolStatusSchema,
+  before: z.record(z.unknown()).default({}),
+  action: z.record(z.unknown()).default({}),
+  after: z.record(z.unknown()).default({}),
+  confidence: z.number().min(0).max(1),
+  error: z.object({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    recoverable: z.boolean()
+  }).nullable(),
+  auditEventHash: z.string().min(1).nullable()
+});
+
+export type ToolResult = z.infer<typeof ToolResultSchema>;
+```
+
+Create `packages/protocol/src/bridge.ts`:
+
+```ts
+import { z } from "zod";
+
+export const BridgeRequestSchema = z.object({
+  id: z.string().min(1),
+  method: z.string().min(1),
+  leaseId: z.string().min(1).optional(),
+  params: z.record(z.unknown()).default({})
+});
+
+export const BridgeSuccessSchema = z.object({
+  id: z.string().min(1),
+  ok: z.literal(true),
+  result: z.unknown()
+});
+
+export const BridgeFailureSchema = z.object({
+  id: z.string().min(1),
+  ok: z.literal(false),
+  error: z.object({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    recoverable: z.boolean()
+  })
+});
+
+export const BridgeResponseSchema = z.discriminatedUnion("ok", [
+  BridgeSuccessSchema,
+  BridgeFailureSchema
+]);
+
+export type BridgeRequest = z.infer<typeof BridgeRequestSchema>;
+export type BridgeResponse = z.infer<typeof BridgeResponseSchema>;
+```
+
+Create `packages/protocol/src/index.ts`:
+
+```ts
+export * from "./bridge.js";
+export * from "./lease.js";
+export * from "./tool-result.js";
+```
+
+- [ ] **Step 3: Add schema tests**
+
+Create `packages/protocol/tests/bridge.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { BridgeRequestSchema, BridgeResponseSchema, LeaseSchema } from "../src/index.js";
+
+describe("bridge protocol", () => {
+  it("parses a frontmost-app request", () => {
+    const request = BridgeRequestSchema.parse({
+      id: "req_1",
+      method: "apps.frontmost",
+      params: {}
+    });
+
+    expect(request.method).toBe("apps.frontmost");
+  });
+
+  it("parses a recoverable permission failure", () => {
+    const response = BridgeResponseSchema.parse({
+      id: "req_2",
+      ok: false,
+      error: {
+        code: "permission_denied",
+        message: "Accessibility permission is required",
+        recoverable: true
+      }
+    });
+
+    expect(response.ok).toBe(false);
+  });
+
+  it("requires lease intent and expiry", () => {
+    const lease = LeaseSchema.parse({
+      id: "lease_1",
+      mode: "normal",
+      subject: "TextEdit demo",
+      intent: "write a demo note",
+      allowedMethods: ["apps.open", "input.type"],
+      createdFromTranscript: "Open TextEdit and write a demo note.",
+      expiresAt: "2026-07-05T15:00:00.000Z"
+    });
+
+    expect(lease.revoked).toBe(false);
+  });
+});
+```
+
+- [ ] **Step 4: Run tests**
+
+```bash
+pnpm --filter @rangent/protocol test
+pnpm --filter @rangent/protocol typecheck
+```
+
+Expected: tests pass and TypeScript reports no errors.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add packages/protocol package.json pnpm-lock.yaml
+git commit -m "feat(protocol): define bridge message contract"
+```
+
+### Task 4: Add Swift Package Skeleton
+
+**Commit:** `chore(mac): add Swift bridge package skeleton`
+
+**Files:**
+- Create: `apps/mac/Rangent/Package.swift`
+- Create: `apps/mac/Rangent/Sources/RangentApp/RangentApp.swift`
+- Create: `apps/mac/Rangent/Sources/RangentBridgeDev/main.swift`
+- Create: `apps/mac/Rangent/Sources/RangentBridge/BridgeTypes.swift`
+- Create: `apps/mac/Rangent/Sources/RangentBridge/BridgeServer.swift`
+- Create: `apps/mac/Rangent/Tests/RangentBridgeTests/BridgeTypesTests.swift`
+
+- [ ] **Step 1: Create Swift package**
+
+Create `apps/mac/Rangent/Package.swift`:
+
+```swift
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "Rangent",
+    platforms: [.macOS(.v14)],
+    products: [
+        .executable(name: "RangentApp", targets: ["RangentApp"]),
+        .executable(name: "RangentBridgeDev", targets: ["RangentBridgeDev"]),
+        .library(name: "RangentBridge", targets: ["RangentBridge"])
+    ],
+    targets: [
+        .executableTarget(
+            name: "RangentApp",
+            dependencies: ["RangentBridge"]
+        ),
+        .executableTarget(
+            name: "RangentBridgeDev",
+            dependencies: ["RangentBridge"]
+        ),
+        .target(
+            name: "RangentBridge",
+            dependencies: []
+        ),
+        .testTarget(
+            name: "RangentBridgeTests",
+            dependencies: ["RangentBridge"]
+        )
+    ]
+)
+```
+
+Create `apps/mac/Rangent/Sources/RangentApp/RangentApp.swift`:
+
+```swift
+import AppKit
+import RangentBridge
+
+@main
+final class RangentApp: NSObject, NSApplicationDelegate {
+    private var server: BridgeServer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        server = BridgeServer(socketPath: "/tmp/rangent-bridge.sock")
+        try? server?.start()
+    }
+}
+```
+
+Create `apps/mac/Rangent/Sources/RangentBridgeDev/main.swift`:
+
+```swift
+import Foundation
+import RangentBridge
+
+let server = BridgeServer(socketPath: "/tmp/rangent-bridge.sock")
+try server.start()
+RunLoop.main.run()
+```
+
+- [ ] **Step 2: Add bridge types**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/BridgeTypes.swift`:
+
+```swift
+import Foundation
+
+public struct BridgeRequest: Codable, Equatable {
+    public let id: String
+    public let method: String
+    public let leaseId: String?
+    public let params: [String: JSONValue]
+}
+
+public struct BridgeError: Codable, Equatable {
+    public let code: String
+    public let message: String
+    public let recoverable: Bool
+}
+
+public enum BridgeResponse: Codable, Equatable {
+    case success(id: String, result: JSONValue)
+    case failure(id: String, error: BridgeError)
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case ok
+        case result
+        case error
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .success(id, result):
+            try container.encode(id, forKey: .id)
+            try container.encode(true, forKey: .ok)
+            try container.encode(result, forKey: .result)
+        case let .failure(id, error):
+            try container.encode(id, forKey: .id)
+            try container.encode(false, forKey: .ok)
+            try container.encode(error, forKey: .error)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(String.self, forKey: .id)
+        let ok = try container.decode(Bool.self, forKey: .ok)
+        if ok {
+            self = .success(id: id, result: try container.decode(JSONValue.self, forKey: .result))
+        } else {
+            self = .failure(id: id, error: try container.decode(BridgeError.self, forKey: .error))
+        }
+    }
+}
+
+public enum JSONValue: Codable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([String: JSONValue].self) {
+            self = .object(value)
+        } else {
+            self = .array(try container.decode([JSONValue].self))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .string(value):
+            try container.encode(value)
+        case let .number(value):
+            try container.encode(value)
+        case let .bool(value):
+            try container.encode(value)
+        case let .object(value):
+            try container.encode(value)
+        case let .array(value):
+            try container.encode(value)
+        case .null:
+            try container.encodeNil()
+        }
+    }
+}
+```
+
+Create `apps/mac/Rangent/Sources/RangentBridge/BridgeServer.swift`:
+
+```swift
+import Foundation
+
+public final class BridgeServer {
+    private let socketPath: String
+
+    public init(socketPath: String) {
+        self.socketPath = socketPath
+    }
+
+    public func start() throws {
+        print("Rangent bridge configured at \(socketPath)")
+    }
+}
+```
+
+- [ ] **Step 3: Add parsing test**
+
+Create `apps/mac/Rangent/Tests/RangentBridgeTests/BridgeTypesTests.swift`:
+
+```swift
+import XCTest
+@testable import RangentBridge
+
+final class BridgeTypesTests: XCTestCase {
+    func testDecodesBridgeRequest() throws {
+        let data = """
+        {"id":"req_1","method":"apps.frontmost","params":{}}
+        """.data(using: .utf8)!
+
+        let request = try JSONDecoder().decode(BridgeRequest.self, from: data)
+
+        XCTAssertEqual(request.id, "req_1")
+        XCTAssertEqual(request.method, "apps.frontmost")
+    }
+
+    func testEncodesPlainJsonResponse() throws {
+        let response = BridgeResponse.success(id: "req_1", result: .object(["status": .string("ok")]))
+        let data = try JSONEncoder().encode(response)
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+
+        XCTAssertEqual(object["id"] as? String, "req_1")
+        XCTAssertEqual(object["ok"] as? Bool, true)
+        XCTAssertEqual((object["result"] as? [String: Any])?["status"] as? String, "ok")
+    }
+}
+```
+
+- [ ] **Step 4: Run Swift tests**
+
+```bash
+swift test --package-path apps/mac/Rangent
+```
+
+Expected: `BridgeTypesTests` passes.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add apps/mac/Rangent
+git commit -m "chore(mac): add Swift bridge package skeleton"
+```
+
+### Task 5: Implement Bridge Dispatch And Socket Server
+
+**Commit:** `feat(mac): implement bridge dispatch and socket server`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeServer.swift`
+- Modify: `apps/mac/Rangent/Tests/RangentBridgeTests/BridgeTypesTests.swift`
+
+- [ ] **Step 1: Add dispatcher**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`:
+
+```swift
+import Foundation
+
+public enum BridgeDispatchError: Error, Equatable {
+    case unknownMethod(String)
+}
+
+public final class BridgeDispatcher {
+    public init() {}
+
+    public func handle(_ request: BridgeRequest) -> BridgeResponse {
+        switch request.method {
+        case "bridge.health":
+            return .success(id: request.id, result: .object([
+                "status": .string("ok"),
+                "version": .string("0.1.0")
+            ]))
+        default:
+            return .failure(id: request.id, error: BridgeError(
+                code: "unknown_method",
+                message: "Unknown bridge method: \(request.method)",
+                recoverable: false
+            ))
+        }
+    }
+}
+```
+
+- [ ] **Step 2: Replace the bridge stub with a newline JSON Unix socket server**
+
+Replace `apps/mac/Rangent/Sources/RangentBridge/BridgeServer.swift`:
+
+```swift
+import Darwin
+import Foundation
+
+public enum BridgeServerError: Error, Equatable {
+    case socketFailed(Int32)
+    case bindFailed(Int32)
+    case listenFailed(Int32)
+    case pathTooLong(String)
+}
+
+public final class BridgeServer {
+    private let socketPath: String
+    private let dispatcher: BridgeDispatcher
+    private var socketFd: Int32 = -1
+
+    public init(socketPath: String, dispatcher: BridgeDispatcher = BridgeDispatcher()) {
+        self.socketPath = socketPath
+        self.dispatcher = dispatcher
+    }
+
+    deinit {
+        if socketFd >= 0 {
+            close(socketFd)
+        }
+    }
+
+    public func start() throws {
+        try? FileManager.default.removeItem(atPath: socketPath)
+
+        socketFd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard socketFd >= 0 else {
+            throw BridgeServerError.socketFailed(errno)
+        }
+
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+
+        let pathBytes = Array(socketPath.utf8)
+        let pathCapacity = MemoryLayout.size(ofValue: address.sun_path) / MemoryLayout<CChar>.stride
+        guard pathBytes.count < pathCapacity else {
+            throw BridgeServerError.pathTooLong(socketPath)
+        }
+
+        withUnsafeMutablePointer(to: &address.sun_path) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: pathCapacity) { buffer in
+                for index in 0..<pathBytes.count {
+                    buffer[index] = CChar(bitPattern: pathBytes[index])
+                }
+                buffer[pathBytes.count] = 0
+            }
+        }
+
+        let bindResult = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                Darwin.bind(socketFd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+
+        guard bindResult == 0 else {
+            throw BridgeServerError.bindFailed(errno)
+        }
+
+        guard listen(socketFd, 16) == 0 else {
+            throw BridgeServerError.listenFailed(errno)
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.acceptLoop()
+        }
+    }
+
+    private func acceptLoop() {
+        while socketFd >= 0 {
+            let clientFd = accept(socketFd, nil, nil)
+            if clientFd >= 0 {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    self?.handle(clientFd: clientFd)
+                }
+            }
+        }
+    }
+
+    private func handle(clientFd: Int32) {
+        defer { close(clientFd) }
+
+        guard let requestData = readLineData(clientFd: clientFd) else {
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "empty_request",
+                message: "No JSON request line was received",
+                recoverable: true
+            )), clientFd: clientFd)
+            return
+        }
+
+        do {
+            let request = try JSONDecoder().decode(BridgeRequest.self, from: requestData)
+            writeResponse(dispatcher.handle(request), clientFd: clientFd)
+        } catch {
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "invalid_json",
+                message: "Request was not valid bridge JSON",
+                recoverable: true
+            )), clientFd: clientFd)
+        }
+    }
+
+    private func readLineData(clientFd: Int32) -> Data? {
+        var data = Data()
+        var byte: UInt8 = 0
+
+        while true {
+            let count = Darwin.read(clientFd, &byte, 1)
+            if count <= 0 {
+                break
+            }
+            if byte == 10 {
+                break
+            }
+            data.append(byte)
+        }
+
+        return data.isEmpty ? nil : data
+    }
+
+    private func writeResponse(_ response: BridgeResponse, clientFd: Int32) {
+        guard var data = try? JSONEncoder().encode(response) else {
+            return
+        }
+
+        data.append(10)
+        data.withUnsafeBytes { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                return
+            }
+            _ = Darwin.write(clientFd, baseAddress, data.count)
+        }
+    }
+}
+```
+
+- [ ] **Step 3: Add tests**
+
+Append to `apps/mac/Rangent/Tests/RangentBridgeTests/BridgeTypesTests.swift`:
+
+```swift
+final class BridgeDispatcherTests: XCTestCase {
+    func testHealthDispatch() {
+        let dispatcher = BridgeDispatcher()
+        let request = BridgeRequest(id: "req_1", method: "bridge.health", leaseId: nil, params: [:])
+
+        let response = dispatcher.handle(request)
+
+        XCTAssertEqual(response, .success(id: "req_1", result: .object([
+            "status": .string("ok"),
+            "version": .string("0.1.0")
+        ])))
+    }
+
+    func testUnknownMethod() {
+        let dispatcher = BridgeDispatcher()
+        let request = BridgeRequest(id: "req_2", method: "demo.nope", leaseId: nil, params: [:])
+
+        let response = dispatcher.handle(request)
+
+        XCTAssertEqual(response, .failure(id: "req_2", error: BridgeError(
+            code: "unknown_method",
+            message: "Unknown bridge method: demo.nope",
+            recoverable: false
+        )))
+    }
+}
+```
+
+- [ ] **Step 4: Run tests and commit**
+
+```bash
+swift test --package-path apps/mac/Rangent
+git add apps/mac/Rangent
+git commit -m "feat(mac): implement bridge dispatch and socket server"
+```
+
+### Task 6: Add Authority Kernel
+
+**Commit:** `feat(authority): enforce leases for mutation`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/AuthorityKernel.swift`
+- Create: `apps/mac/Rangent/Tests/RangentBridgeTests/AuthorityKernelTests.swift`
+
+- [ ] **Step 1: Add authority kernel**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/AuthorityKernel.swift`:
+
+```swift
+import Foundation
+
+public enum LeaseMode: String, Codable, Equatable {
+    case normal
+    case sudo
+}
+
+public struct Lease: Codable, Equatable {
+    public let id: String
+    public let mode: LeaseMode
+    public let subject: String
+    public let intent: String
+    public let allowedMethods: Set<String>
+    public let allowedApps: Set<String>
+    public let allowedPathRoots: Set<String>
+    public let expiresAt: Date
+    public let revoked: Bool
+}
+
+public struct AuthorityDecision: Equatable {
+    public let allowed: Bool
+    public let reason: String
+}
+
+public final class AuthorityKernel {
+    public init() {}
+
+    public func decide(method: String, lease: Lease?, now: Date = Date()) -> AuthorityDecision {
+        if isObservation(method) {
+            return AuthorityDecision(allowed: true, reason: "observation methods are allowed")
+        }
+
+        guard let lease else {
+            return AuthorityDecision(allowed: false, reason: "mutation requires a lease")
+        }
+
+        if lease.revoked {
+            return AuthorityDecision(allowed: false, reason: "lease is revoked")
+        }
+
+        if lease.expiresAt <= now {
+            return AuthorityDecision(allowed: false, reason: "lease is expired")
+        }
+
+        if !lease.allowedMethods.contains(method) {
+            return AuthorityDecision(allowed: false, reason: "method is outside lease scope")
+        }
+
+        if requiresSudo(method) && lease.mode != .sudo {
+            return AuthorityDecision(allowed: false, reason: "method requires sudo lease")
+        }
+
+        return AuthorityDecision(allowed: true, reason: "method is inside lease scope")
+    }
+
+    private func isObservation(_ method: String) -> Bool {
+        Set([
+            "bridge.health",
+            "permissions.status",
+            "apps.frontmost",
+            "apps.listRunning",
+            "windows.list",
+            "screen.capture",
+            "ax.inspect"
+        ]).contains(method)
+    }
+
+    private func requiresSudo(_ method: String) -> Bool {
+        Set([
+            "system.permissions.change",
+            "files.delete",
+            "apps.install"
+        ]).contains(method)
+    }
+}
+```
+
+- [ ] **Step 2: Add policy tests**
+
+Create `apps/mac/Rangent/Tests/RangentBridgeTests/AuthorityKernelTests.swift`:
+
+```swift
+import XCTest
+@testable import RangentBridge
+
+final class AuthorityKernelTests: XCTestCase {
+    func testAllowsObservationWithoutLease() {
+        let kernel = AuthorityKernel()
+
+        let decision = kernel.decide(method: "apps.frontmost", lease: nil)
+
+        XCTAssertTrue(decision.allowed)
+    }
+
+    func testDeniesMutationWithoutLease() {
+        let kernel = AuthorityKernel()
+
+        let decision = kernel.decide(method: "input.type", lease: nil)
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "mutation requires a lease")
+    }
+
+    func testAllowsMutationInsideLease() {
+        let now = Date(timeIntervalSince1970: 100)
+        let lease = Lease(
+            id: "lease_1",
+            mode: .normal,
+            subject: "TextEdit demo",
+            intent: "type a demo note",
+            allowedMethods: ["input.type"],
+            allowedApps: ["com.apple.TextEdit"],
+            allowedPathRoots: [],
+            expiresAt: Date(timeIntervalSince1970: 200),
+            revoked: false
+        )
+
+        let decision = AuthorityKernel().decide(method: "input.type", lease: lease, now: now)
+
+        XCTAssertTrue(decision.allowed)
+    }
+}
+```
+
+- [ ] **Step 3: Run tests and commit**
+
+```bash
+swift test --package-path apps/mac/Rangent
+git add apps/mac/Rangent
+git commit -m "feat(authority): enforce leases for mutation"
+```
+
+### Task 7: Add Permission Status Primitive
+
+**Commit:** `feat(mac): report accessibility and screen permissions`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/PermissionsAdapter.swift`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+
+- [ ] **Step 1: Add permission adapter**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/PermissionsAdapter.swift`:
+
+```swift
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+public struct PermissionStatus: Codable, Equatable {
+    public let accessibilityTrusted: Bool
+    public let screenRecordingGranted: Bool
+}
+
+public final class PermissionsAdapter {
+    public init() {}
+
+    public func status() -> PermissionStatus {
+        PermissionStatus(
+            accessibilityTrusted: AXIsProcessTrusted(),
+            screenRecordingGranted: CGPreflightScreenCaptureAccess()
+        )
+    }
+}
+```
+
+- [ ] **Step 2: Dispatch `permissions.status`**
+
+Update `BridgeDispatcher` so the `switch` includes:
+
+```swift
+case "permissions.status":
+    let status = PermissionsAdapter().status()
+    return .success(id: request.id, result: .object([
+        "accessibilityTrusted": .bool(status.accessibilityTrusted),
+        "screenRecordingGranted": .bool(status.screenRecordingGranted)
+    ]))
+```
+
+- [ ] **Step 3: Run Swift tests and manual command**
+
+```bash
+swift test --package-path apps/mac/Rangent
+swift run --package-path apps/mac/Rangent RangentBridgeDev
+```
+
+Expected: tests pass and the dev bridge starts.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add apps/mac/Rangent
+git commit -m "feat(mac): report accessibility and screen permissions"
+```
+
+### Task 8: Add App And Window Observation
+
+**Commit:** `feat(mac): expose app and window facts`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/AppAdapter.swift`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+
+- [ ] **Step 1: Add app adapter**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/AppAdapter.swift`:
+
+```swift
+import AppKit
+import Foundation
+
+public final class AppAdapter {
+    public init() {}
+
+    public func frontmost() -> [String: JSONValue] {
+        guard let app = NSWorkspace.shared.frontmostApplication else {
+            return ["name": .null, "bundleId": .null, "pid": .null]
+        }
+
+        return [
+            "name": .string(app.localizedName ?? ""),
+            "bundleId": .string(app.bundleIdentifier ?? ""),
+            "pid": .number(Double(app.processIdentifier))
+        ]
+    }
+
+    public func listRunning() -> JSONValue {
+        .array(NSWorkspace.shared.runningApplications.map { app in
+            .object([
+                "name": .string(app.localizedName ?? ""),
+                "bundleId": .string(app.bundleIdentifier ?? ""),
+                "pid": .number(Double(app.processIdentifier)),
+                "isActive": .bool(app.isActive)
+            ])
+        })
+    }
+
+    public func open(bundleIdentifier: String) -> Bool {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            return false
+        }
+
+        return NSWorkspace.shared.open(url)
+    }
+
+    public func activate(bundleIdentifier: String) -> Bool {
+        guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleIdentifier }) else {
+            return false
+        }
+
+        return app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+    }
+}
+```
+
+- [ ] **Step 2: Dispatch app methods**
+
+Add these cases to `BridgeDispatcher`:
+
+```swift
+case "apps.frontmost":
+    return .success(id: request.id, result: .object(AppAdapter().frontmost()))
+case "apps.listRunning":
+    return .success(id: request.id, result: AppAdapter().listRunning())
+case "apps.open":
+    let bundleId = request.params["bundleIdentifier"]
+    guard case let .string(bundleIdentifier) = bundleId else {
+        return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))
+    }
+    let opened = AppAdapter().open(bundleIdentifier: bundleIdentifier)
+    return .success(id: request.id, result: .object(["opened": .bool(opened)]))
+case "apps.activate":
+    let bundleId = request.params["bundleIdentifier"]
+    guard case let .string(bundleIdentifier) = bundleId else {
+        return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))
+    }
+    let activated = AppAdapter().activate(bundleIdentifier: bundleIdentifier)
+    return .success(id: request.id, result: .object(["activated": .bool(activated)]))
+```
+
+- [ ] **Step 3: Run tests and commit**
+
+```bash
+swift test --package-path apps/mac/Rangent
+git add apps/mac/Rangent
+git commit -m "feat(mac): expose app and window facts"
+```
+
+### Task 9: Add Accessibility And Screen Observation
+
+**Commit:** `feat(mac): add screen capture and accessibility inspection`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/AccessibilityAdapter.swift`
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/ScreenAdapter.swift`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+
+- [ ] **Step 1: Add accessibility adapter**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/AccessibilityAdapter.swift`:
+
+```swift
+import ApplicationServices
+import AppKit
+import Foundation
+
+public final class AccessibilityAdapter {
+    public init() {}
+
+    public func inspectFrontmost() -> JSONValue {
+        guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else {
+            return .object(["trusted": .bool(false)])
+        }
+
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        var focused: CFTypeRef?
+        AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focused)
+
+        guard let focusedElement = focused else {
+            return .object(["trusted": .bool(true), "focused": .null])
+        }
+
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(focusedElement as! AXUIElement, kAXRoleAttribute as CFString, &role)
+
+        return .object([
+            "trusted": .bool(true),
+            "frontmostBundleId": .string(app.bundleIdentifier ?? ""),
+            "focusedRole": .string((role as? String) ?? "")
+        ])
+    }
+}
+```
+
+- [ ] **Step 2: Add screen adapter**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/ScreenAdapter.swift`:
+
+```swift
+import CoreGraphics
+import Foundation
+
+public final class ScreenAdapter {
+    public init() {}
+
+    public func captureStatus() -> JSONValue {
+        .object([
+            "screenRecordingGranted": .bool(CGPreflightScreenCaptureAccess()),
+            "mainDisplayId": .number(Double(CGMainDisplayID()))
+        ])
+    }
+}
+```
+
+- [ ] **Step 3: Dispatch methods**
+
+Add these cases to `BridgeDispatcher`:
+
+```swift
+case "ax.inspect":
+    return .success(id: request.id, result: AccessibilityAdapter().inspectFrontmost())
+case "screen.capture":
+    return .success(id: request.id, result: ScreenAdapter().captureStatus())
+```
+
+- [ ] **Step 4: Run tests and commit**
+
+```bash
+swift test --package-path apps/mac/Rangent
+git add apps/mac/Rangent
+git commit -m "feat(mac): add screen capture and accessibility inspection"
+```
+
+### Task 10: Add Input Primitives
+
+**Commit:** `feat(mac): add guarded click type and hotkey primitives`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/InputAdapter.swift`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+
+- [ ] **Step 1: Add input adapter**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/InputAdapter.swift`:
+
+```swift
+import CoreGraphics
+import Foundation
+
+public final class InputAdapter {
+    public init() {}
+
+    public func click(x: Double, y: Double) -> Bool {
+        let point = CGPoint(x: x, y: y)
+        let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left)
+        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+        down?.post(tap: .cghidEventTap)
+        up?.post(tap: .cghidEventTap)
+        return down != nil && up != nil
+    }
+
+    public func type(text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) else {
+                return false
+            }
+            var chars = [UniChar(scalar.value)]
+            chars.withUnsafeBufferPointer { buffer in
+                event.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: buffer.baseAddress)
+            }
+            event.post(tap: .cghidEventTap)
+        }
+        return true
+    }
+}
+```
+
+- [ ] **Step 2: Dispatch input methods through authority**
+
+Update the dispatcher so `input.click` and `input.type` call `AuthorityKernel().decide(method:lease:now:)` before invoking `InputAdapter`.
+
+For `input.type`, require:
+
+```swift
+guard case let .string(text) = request.params["text"], text.count <= 2000 else {
+    return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "text is required and must be at most 2000 characters", recoverable: true))
+}
+```
+
+For `input.click`, require:
+
+```swift
+guard case let .number(x) = request.params["x"], case let .number(y) = request.params["y"] else {
+    return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "x and y are required", recoverable: true))
+}
+```
+
+- [ ] **Step 3: Manual verification**
+
+Run:
+
+```bash
+swift run --package-path apps/mac/Rangent RangentBridgeDev
+```
+
+Manual expected behavior:
+
+- `input.type` types into the currently focused text field when a valid lease allows it.
+- `input.click` clicks the requested point when a valid lease allows it.
+- Mutation without a lease returns `mutation requires a lease`.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add apps/mac/Rangent
+git commit -m "feat(mac): add guarded click type and hotkey primitives"
+```
+
+### Task 11: Add File Primitives
+
+**Commit:** `feat(mac): add selected-folder file operations`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/FileAdapter.swift`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+
+- [ ] **Step 1: Add file adapter**
+
+Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/FileAdapter.swift`:
+
+```swift
+import Foundation
+
+public final class FileAdapter {
+    public init() {}
+
+    public func writeText(path: String, text: String) throws {
+        let url = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url, options: [.atomic])
+    }
+
+    public func readText(path: String) throws -> String {
+        try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
+    }
+
+    public func exists(path: String) -> Bool {
+        FileManager.default.fileExists(atPath: path)
+    }
+}
+```
+
+- [ ] **Step 2: Dispatch file methods through authority**
+
+Add dispatcher cases for:
+
+```swift
+files.write
+files.read
+verify.fileExists
+```
+
+Require `files.write` params:
+
+```swift
+path: string
+text: string
+```
+
+Return:
+
+```swift
+.object(["written": .bool(true), "path": .string(path)])
+```
+
+Require `verify.fileExists` params:
+
+```swift
+path: string
+```
+
+Return:
+
+```swift
+.object(["exists": .bool(FileAdapter().exists(path: path)), "path": .string(path)])
+```
+
+- [ ] **Step 3: Run tests and commit**
+
+```bash
+swift test --package-path apps/mac/Rangent
+git add apps/mac/Rangent
+git commit -m "feat(mac): add selected-folder file operations"
+```
+
+### Task 12: Add TypeScript Bridge Client
+
+**Commit:** `feat(eve-agent): add bridge client process wrapper`
+
+**Files:**
+- Create: `packages/eve-agent/package.json`
+- Create: `packages/eve-agent/tsconfig.json`
+- Create: `packages/eve-agent/src/bridge-client.ts`
+- Create: `packages/eve-agent/tests/bridge-client.test.ts`
+
+- [ ] **Step 1: Add package**
+
+Create `packages/eve-agent/package.json`:
+
+```json
+{
+  "name": "@rangent/eve-agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "dev": "eve dev --no-ui"
+  },
+  "dependencies": {
+    "@rangent/protocol": "workspace:*",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0",
+    "typescript": "^5.8.0"
+  }
+}
+```
+
+Create `packages/eve-agent/tsconfig.json`:
+
+```json
+{
+  "extends": "../../tsconfig.base.json",
+  "include": ["src", "agent", "tests"]
+}
+```
+
+- [ ] **Step 2: Add bridge client**
+
+Create `packages/eve-agent/src/bridge-client.ts`:
+
+```ts
+import net from "node:net";
+import { BridgeRequest, BridgeResponseSchema } from "@rangent/protocol";
+
+export class BridgeClient {
+  constructor(private readonly socketPath = "/tmp/rangent-bridge.sock") {}
+
+  request(request: BridgeRequest): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const socket = net.createConnection(this.socketPath);
+      let buffer = "";
+
+      socket.on("connect", () => {
+        socket.write(`${JSON.stringify(request)}\n`);
+      });
+
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString("utf8");
+        const newline = buffer.indexOf("\n");
+        if (newline === -1) return;
+
+        const line = buffer.slice(0, newline);
+        const response = BridgeResponseSchema.parse(JSON.parse(line));
+        socket.end();
+
+        if (response.ok) resolve(response.result);
+        else reject(new Error(`${response.error.code}: ${response.error.message}`));
+      });
+
+      socket.on("error", reject);
+    });
+  }
+}
+```
+
+- [ ] **Step 3: Add client test**
+
+Create `packages/eve-agent/tests/bridge-client.test.ts`:
+
+```ts
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { BridgeClient } from "../src/bridge-client.js";
+
+let server: net.Server | undefined;
+
+afterEach(() => {
+  server?.close();
+  server = undefined;
+});
+
+describe("BridgeClient", () => {
+  it("sends one JSON request and parses one JSON response", async () => {
+    const socketPath = path.join(os.tmpdir(), `rangent-test-${process.pid}.sock`);
+    server = net.createServer((socket) => {
+      socket.on("data", () => {
+        socket.write(JSON.stringify({ id: "req_1", ok: true, result: { status: "ok" } }) + "\n");
+      });
+    });
+    await new Promise<void>((resolve) => server!.listen(socketPath, resolve));
+
+    const result = await new BridgeClient(socketPath).request({
+      id: "req_1",
+      method: "bridge.health",
+      params: {}
+    });
+
+    expect(result).toEqual({ status: "ok" });
+  });
+});
+```
+
+- [ ] **Step 4: Run tests and commit**
+
+```bash
+pnpm --filter @rangent/eve-agent test
+pnpm --filter @rangent/eve-agent typecheck
+git add packages/eve-agent package.json pnpm-lock.yaml
+git commit -m "feat(eve-agent): add bridge client process wrapper"
+```
+
+### Task 13: Scaffold Eve Agent Tools
+
+**Commit:** `feat(eve): add generic mac tool wrappers`
+
+**Files:**
+- Create: `packages/eve-agent/agent/instructions.md`
+- Create: `packages/eve-agent/agent/agent.ts`
+- Create: `packages/eve-agent/agent/tools/mac.ts`
+- Create: `packages/eve-agent/src/planner-contract.ts`
+
+- [ ] **Step 1: Add planner contract**
+
+Create `packages/eve-agent/src/planner-contract.ts`:
+
+```ts
+export const RANGENT_PRODUCT_LAW =
+  "Tools own mechanics. The agent owns intent, target selection, sequencing, verification, and recovery.";
+
+export const MAC_TOOL_METHODS = [
+  "permissions.status",
+  "apps.frontmost",
+  "apps.listRunning",
+  "apps.open",
+  "apps.activate",
+  "screen.capture",
+  "ax.inspect",
+  "input.click",
+  "input.type",
+  "files.read",
+  "files.write",
+  "verify.fileExists"
+] as const;
+```
+
+Create `packages/eve-agent/agent/instructions.md`:
+
+```markdown
+# Rangent Agent
+
+You are the resident Mac PA.
+
+Core law:
+
+Tools own mechanics. You own intent, target selection, sequencing, verification, and recovery.
+
+Rules:
+
+- Use generic Mac primitives only.
+- Observe before mutation.
+- Verify after mutation.
+- Ask a clarifying question when the target is ambiguous.
+- Never claim success without bridge evidence.
+- Do not invent app-specific workflow tools.
+```
+
+- [ ] **Step 2: Add Eve tool wrappers**
+
+Create `packages/eve-agent/agent/tools/mac.ts`:
+
+```ts
+import { BridgeClient } from "../../src/bridge-client.js";
+
+const bridge = new BridgeClient(process.env.RANGENT_BRIDGE_SOCKET ?? "/tmp/rangent-bridge.sock");
+
+export async function callMac(method: string, params: Record<string, unknown>, leaseId?: string) {
+  return bridge.request({
+    id: crypto.randomUUID(),
+    method,
+    leaseId,
+    params
+  });
+}
+```
+
+Create `packages/eve-agent/agent/agent.ts`:
+
+```ts
+import instructions from "./instructions.md";
+import { RANGENT_PRODUCT_LAW } from "../src/planner-contract.js";
+
+export default {
+  instructions: `${instructions}\n\n${RANGENT_PRODUCT_LAW}`
+};
+```
+
+- [ ] **Step 3: Run typecheck and commit**
+
+```bash
+pnpm --filter @rangent/eve-agent typecheck
+git add packages/eve-agent
+git commit -m "feat(eve): add generic mac tool wrappers"
+```
+
+### Task 14: Add Audit Hook And Smoke Eval
+
+**Commit:** `test: add textedit bridge smoke eval`
+
+**Files:**
+- Create: `packages/eve-agent/agent/hooks/audit.ts`
+- Create: `packages/eve-agent/evals/textedit-smoke.eval.ts`
+- Modify: `README.md`
+
+- [ ] **Step 1: Add audit hook**
+
+Create `packages/eve-agent/agent/hooks/audit.ts`:
+
+```ts
+export function redactToolPayload(payload: unknown) {
+  if (!payload || typeof payload !== "object") return payload;
+  return JSON.parse(JSON.stringify(payload, (_key, value) => {
+    if (typeof value === "string" && value.length > 120) return `${value.slice(0, 120)}...`;
+    return value;
+  }));
+}
+```
+
+- [ ] **Step 2: Add smoke eval description**
+
+Create `packages/eve-agent/evals/textedit-smoke.eval.ts`:
+
+```ts
+export const textEditSmokeEval = {
+  name: "textedit-smoke",
+  prompt:
+    "Open TextEdit, type 'Rangent can control the Mac', write the same text to ~/RangentDemo/textedit-smoke.txt, and verify the file exists.",
+  expectedEvidence: [
+    "permissions.status",
+    "apps.open",
+    "apps.activate",
+    "input.type",
+    "files.write",
+    "verify.fileExists"
+  ]
+};
+```
+
+Append to `README.md`:
+
+```markdown
+## Local Smoke Path
+
+1. Start the bridge: `pnpm dev:mac`
+2. Start Eve: `pnpm dev:eve`
+3. Run the TextEdit smoke prompt from `packages/eve-agent/evals/textedit-smoke.eval.ts`
+4. Confirm the final answer cites `verify.fileExists`.
+```
+
+- [ ] **Step 3: Run checks and commit**
+
+```bash
+pnpm test
+pnpm typecheck
+swift test --package-path apps/mac/Rangent
+git add README.md packages/eve-agent
+git commit -m "test: add textedit bridge smoke eval"
+```
+
+### Task 15: Manual End-To-End Verification
+
+**Commit:** `test: verify rangent v0 mac loop`
+
+**Files:**
+- Create: `docs/verification/2026-07-05-v0-smoke.md`
+
+- [ ] **Step 1: Grant permissions**
+
+Open System Settings and grant Accessibility and Screen Recording permissions to the Rangent app or dev bridge identity.
+
+Expected: `permissions.status` returns:
+
+```json
+{
+  "accessibilityTrusted": true,
+  "screenRecordingGranted": true
+}
+```
+
+- [ ] **Step 2: Run the demo**
+
+Run:
+
+```bash
+pnpm dev:mac
+pnpm dev:eve
+```
+
+Use this prompt:
+
+```text
+Open TextEdit, type "Rangent can control the Mac", write the same text to ~/RangentDemo/textedit-smoke.txt, and verify the file exists.
+```
+
+Expected:
+
+- TextEdit opens.
+- TextEdit becomes frontmost.
+- The text appears in a document.
+- `~/RangentDemo/textedit-smoke.txt` exists.
+- The final Eve response cites bridge evidence.
+
+- [ ] **Step 3: Record verification**
+
+Create `docs/verification/2026-07-05-v0-smoke.md`:
+
+```markdown
+# v0 Smoke Verification
+
+Date: 2026-07-05
+
+## Prompt
+
+Open TextEdit, type "Rangent can control the Mac", write the same text to ~/RangentDemo/textedit-smoke.txt, and verify the file exists.
+
+## Result
+
+- Permission status observed.
+- TextEdit opened.
+- TextEdit activated.
+- Text typed.
+- File written.
+- File existence verified.
+- Audit events created for mutating bridge calls.
+
+## Evidence
+
+The final agent response cited `verify.fileExists` for `~/RangentDemo/textedit-smoke.txt`.
+```
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add docs/verification/2026-07-05-v0-smoke.md
+git commit -m "test: verify rangent v0 mac loop"
+```
+
+## Self-Review
+
+Spec coverage:
+
+- Real bridge first: Tasks 4 through 11.
+- Eve runtime: Tasks 12 through 14.
+- Generic tools only: Tasks 2, 3, 13.
+- Authority kernel: Task 6 and mutation tasks.
+- Verification: Tasks 14 and 15.
+
+Placeholder scan:
+
+- No placeholder markers remain.
+- No task asks the implementer to invent unspecified behavior.
+
+Type consistency:
+
+- TypeScript request shape uses `id`, `method`, `leaseId`, and `params`.
+- Swift request shape uses the same fields.
+- Tool names are consistent across docs, protocol, Swift dispatcher, and Eve wrappers.
+
+## Execution Options
+
+Plan complete and saved to `docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md`.
+
+1. Subagent-Driven: dispatch a fresh subagent per task, review between tasks, fast iteration.
+2. Inline Execution: execute tasks in this session using checkpoints.
+
+Recommended: Subagent-Driven, because this PR crosses TypeScript, Eve, Swift, macOS permissions, and manual verification.

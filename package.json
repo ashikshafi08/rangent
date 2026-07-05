@@ -1,0 +1,17 @@
+{
+  "name": "rangent",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "dev:eve": "pnpm --filter @rangent/eve-agent dev",
+    "dev:mac": "swift run --package-path apps/mac/Rangent RangentBridgeDev"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "tsx": "^4.19.0",
+    "vitest": "^3.0.0"
+  }
+}
