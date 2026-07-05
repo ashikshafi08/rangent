@@ -68,6 +68,32 @@ final class BridgeServerTests: XCTestCase {
             XCTAssertTrue(error.recoverable)
         }
     }
+
+    func testInvalidReadTimeoutFailsClosed() throws {
+        let socketURL = try makeTemporarySocketURL()
+        defer { removeTemporarySocketURL(socketURL) }
+
+        let server = BridgeServer(socketPath: socketURL.path, readTimeout: .nan)
+        try server.start()
+
+        let clientFd = try connectUnixSocket(to: socketURL.path)
+        defer { Darwin.close(clientFd) }
+
+        try withExtendedLifetime(server) {
+            let responseData = try XCTUnwrap(try readLine(from: clientFd, timeoutMilliseconds: 1_000))
+            let response = try JSONDecoder().decode(BridgeResponse.self, from: responseData)
+
+            guard case let .failure(id, error) = response else {
+                XCTFail("Expected invalid timeout configuration to fail closed")
+                return
+            }
+
+            XCTAssertEqual(id, "unknown")
+            XCTAssertEqual(error.code, "request_timeout_unavailable")
+            XCTAssertEqual(error.message, "Bridge request timeout could not be configured")
+            XCTAssertTrue(error.recoverable)
+        }
+    }
 }
 
 private enum BridgeServerTestError: Error {

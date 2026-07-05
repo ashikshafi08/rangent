@@ -116,7 +116,14 @@ public final class BridgeServer {
     private static func handle(clientFd: Int32, dispatcher: BridgeDispatcher, readTimeout: TimeInterval) {
         defer { close(clientFd) }
         disableSigPipe(clientFd: clientFd)
-        configureReceiveTimeout(clientFd: clientFd, timeout: readTimeout)
+        guard configureReceiveTimeout(clientFd: clientFd, timeout: readTimeout) else {
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "request_timeout_unavailable",
+                message: "Bridge request timeout could not be configured",
+                recoverable: true
+            )), clientFd: clientFd)
+            return
+        }
 
         let requestData: Data
         switch readLineData(clientFd: clientFd) {
@@ -194,7 +201,11 @@ public final class BridgeServer {
         return data.isEmpty ? .empty : .data(data)
     }
 
-    private static func configureReceiveTimeout(clientFd: Int32, timeout: TimeInterval) {
+    private static func configureReceiveTimeout(clientFd: Int32, timeout: TimeInterval) -> Bool {
+        guard timeout.isFinite, timeout > 0 else {
+            return false
+        }
+
         let boundedTimeout = max(timeout, 0.001)
         let seconds = Int(boundedTimeout)
         let microseconds = Int((boundedTimeout - Double(seconds)) * 1_000_000)
@@ -203,13 +214,13 @@ public final class BridgeServer {
             tv_usec: __darwin_suseconds_t(microseconds)
         )
 
-        _ = setsockopt(
+        return setsockopt(
             clientFd,
             SOL_SOCKET,
             SO_RCVTIMEO,
             &value,
             socklen_t(MemoryLayout.size(ofValue: value))
-        )
+        ) == 0
     }
 
     private static func disableSigPipe(clientFd: Int32) {
