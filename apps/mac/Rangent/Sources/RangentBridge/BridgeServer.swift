@@ -14,11 +14,17 @@ public final class BridgeServer {
 
     private let socketPath: String
     private let dispatcher: BridgeDispatcher
+    private let readTimeout: TimeInterval
     private var socketFd: Int32 = -1
 
-    public init(socketPath: String, dispatcher: BridgeDispatcher = BridgeDispatcher()) {
+    public init(
+        socketPath: String,
+        dispatcher: BridgeDispatcher = BridgeDispatcher(),
+        readTimeout: TimeInterval = 5
+    ) {
         self.socketPath = socketPath
         self.dispatcher = dispatcher
+        self.readTimeout = readTimeout
     }
 
     deinit {
@@ -77,8 +83,9 @@ public final class BridgeServer {
 
         let serverFd = socketFd
         let dispatcher = dispatcher
+        let readTimeout = readTimeout
         DispatchQueue.global(qos: .userInitiated).async {
-            Self.acceptLoop(socketFd: serverFd, dispatcher: dispatcher)
+            Self.acceptLoop(socketFd: serverFd, dispatcher: dispatcher, readTimeout: readTimeout)
         }
     }
 
@@ -93,12 +100,12 @@ public final class BridgeServer {
         signal(SIGPIPE, SIG_IGN)
     }
 
-    private static func acceptLoop(socketFd: Int32, dispatcher: BridgeDispatcher) {
+    private static func acceptLoop(socketFd: Int32, dispatcher: BridgeDispatcher, readTimeout: TimeInterval) {
         while true {
             let clientFd = accept(socketFd, nil, nil)
             if clientFd >= 0 {
                 DispatchQueue.global(qos: .userInitiated).async {
-                    handle(clientFd: clientFd, dispatcher: dispatcher)
+                    handle(clientFd: clientFd, dispatcher: dispatcher, readTimeout: readTimeout)
                 }
             } else {
                 break
@@ -106,9 +113,10 @@ public final class BridgeServer {
         }
     }
 
-    private static func handle(clientFd: Int32, dispatcher: BridgeDispatcher) {
+    private static func handle(clientFd: Int32, dispatcher: BridgeDispatcher, readTimeout: TimeInterval) {
         defer { close(clientFd) }
         disableSigPipe(clientFd: clientFd)
+        configureReceiveTimeout(clientFd: clientFd, timeout: readTimeout)
 
         let requestData: Data
         switch readLineData(clientFd: clientFd) {
@@ -118,6 +126,13 @@ public final class BridgeServer {
             writeResponse(.failure(id: "unknown", error: BridgeError(
                 code: "empty_request",
                 message: "No JSON request line was received",
+                recoverable: true
+            )), clientFd: clientFd)
+            return
+        case .timedOut:
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "request_timeout",
+                message: "Request timed out before a complete JSON line was received",
                 recoverable: true
             )), clientFd: clientFd)
             return
@@ -145,6 +160,7 @@ public final class BridgeServer {
     private enum RequestLineReadResult {
         case data(Data)
         case empty
+        case timedOut
         case tooLarge
     }
 
@@ -154,7 +170,16 @@ public final class BridgeServer {
 
         while true {
             let count = Darwin.read(clientFd, &byte, 1)
-            if count <= 0 {
+            if count == 0 {
+                break
+            }
+            if count < 0 {
+                if errno == EINTR {
+                    continue
+                }
+                if errno == EAGAIN || errno == EWOULDBLOCK {
+                    return .timedOut
+                }
                 break
             }
             if byte == 10 {
@@ -167,6 +192,24 @@ public final class BridgeServer {
         }
 
         return data.isEmpty ? .empty : .data(data)
+    }
+
+    private static func configureReceiveTimeout(clientFd: Int32, timeout: TimeInterval) {
+        let boundedTimeout = max(timeout, 0.001)
+        let seconds = Int(boundedTimeout)
+        let microseconds = Int((boundedTimeout - Double(seconds)) * 1_000_000)
+        var value = timeval(
+            tv_sec: __darwin_time_t(seconds),
+            tv_usec: __darwin_suseconds_t(microseconds)
+        )
+
+        _ = setsockopt(
+            clientFd,
+            SOL_SOCKET,
+            SO_RCVTIMEO,
+            &value,
+            socklen_t(MemoryLayout.size(ofValue: value))
+        )
     }
 
     private static func disableSigPipe(clientFd: Int32) {

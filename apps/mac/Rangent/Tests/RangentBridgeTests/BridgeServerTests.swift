@@ -42,6 +42,32 @@ final class BridgeServerTests: XCTestCase {
             XCTAssertTrue(error.recoverable)
         }
     }
+
+    func testIncompleteRequestLineTimesOut() throws {
+        let socketURL = try makeTemporarySocketURL()
+        defer { removeTemporarySocketURL(socketURL) }
+
+        let server = BridgeServer(socketPath: socketURL.path, readTimeout: 0.05)
+        try server.start()
+
+        let clientFd = try connectUnixSocket(to: socketURL.path)
+        defer { Darwin.close(clientFd) }
+
+        try withExtendedLifetime(server) {
+            let responseData = try XCTUnwrap(try readLine(from: clientFd, timeoutMilliseconds: 1_000))
+            let response = try JSONDecoder().decode(BridgeResponse.self, from: responseData)
+
+            guard case let .failure(id, error) = response else {
+                XCTFail("Expected incomplete request to fail")
+                return
+            }
+
+            XCTAssertEqual(id, "unknown")
+            XCTAssertEqual(error.code, "request_timeout")
+            XCTAssertEqual(error.message, "Request timed out before a complete JSON line was received")
+            XCTAssertTrue(error.recoverable)
+        }
+    }
 }
 
 private enum BridgeServerTestError: Error {
