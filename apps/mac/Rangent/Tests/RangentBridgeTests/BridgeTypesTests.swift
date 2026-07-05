@@ -37,6 +37,28 @@ final class BridgeDispatcherTests: XCTestCase {
         ])))
     }
 
+    func testPermissionsStatusDispatchReturnsBooleanFieldsWithoutLease() {
+        let dispatcher = BridgeDispatcher()
+        let request = BridgeRequest(id: "req_permissions", method: "permissions.status", leaseId: nil, params: [:])
+
+        let response = dispatcher.handle(request)
+
+        guard case let .success(id, .object(result)) = response else {
+            XCTFail("Expected permissions.status to succeed")
+            return
+        }
+
+        XCTAssertEqual(id, "req_permissions")
+        if case .bool? = result["accessibilityTrusted"] {
+        } else {
+            XCTFail("Expected accessibilityTrusted boolean")
+        }
+        if case .bool? = result["screenRecordingGranted"] {
+        } else {
+            XCTFail("Expected screenRecordingGranted boolean")
+        }
+    }
+
     func testUnknownMethod() {
         let dispatcher = BridgeDispatcher()
         let request = BridgeRequest(id: "req_2", method: "demo.nope", leaseId: nil, params: [:])

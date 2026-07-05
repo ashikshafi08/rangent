@@ -14,6 +14,12 @@ public final class BridgeDispatcher: Sendable {
                 "status": .string("ok"),
                 "version": .string("0.1.0")
             ]))
+        case "permissions.status":
+            let status = PermissionsAdapter().status()
+            return .success(id: request.id, result: .object([
+                "accessibilityTrusted": .bool(status.accessibilityTrusted),
+                "screenRecordingGranted": .bool(status.screenRecordingGranted)
+            ]))
         default:
             return .failure(id: request.id, error: BridgeError(
                 code: "unknown_method",
