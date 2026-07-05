@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import taskRunnerEvalDefinition, {
   RANGENT_TASK_EXPECT_MAC_TOOL_ENV,
   RANGENT_TASK_PROMPT_ENV,
-  buildTaskRunnerPrompt,
   taskRunnerEval
 } from "../evals/task-runner.eval.js";
+import { buildTaskRunnerPrompt } from "../src/task-runner-prompt.js";
 
 describe("taskRunnerEval", () => {
   const originalPrompt = process.env[RANGENT_TASK_PROMPT_ENV];

@@ -1,4 +1,5 @@
 import { defineEval } from "eve/evals";
+import { buildTaskRunnerPrompt } from "../src/task-runner-prompt.js";
 
 export const RANGENT_TASK_PROMPT_ENV = "RANGENT_TASK_PROMPT";
 export const RANGENT_TASK_EXPECT_MAC_TOOL_ENV =
@@ -9,16 +10,6 @@ export const taskRunnerEval = {
   promptEnv: RANGENT_TASK_PROMPT_ENV,
   expectMacToolEnv: RANGENT_TASK_EXPECT_MAC_TOOL_ENV
 };
-
-export function buildTaskRunnerPrompt(task: string) {
-  return [
-    "Run this one-shot Rangent Mac task using only generic mac tool primitives.",
-    `User task: ${task}`,
-    "If a harmless detail is omitted, choose a reasonable default and report the default you chose.",
-    "Ask only when ambiguity affects safety, authority, irreversible changes, credentials, or user data loss.",
-    "Observe before mutation, verify after mutation, and report bridge evidence."
-  ].join("\n");
-}
 
 export default defineEval({
   description:

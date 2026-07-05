@@ -1,0 +1,14 @@
+import { describe, expect, it } from "vitest";
+import { buildTaskRunnerPrompt } from "../src/task-runner-prompt.js";
+
+describe("buildTaskRunnerPrompt", () => {
+  it("wraps a one-shot user task with Rangent's generic Mac agent policy", () => {
+    const prompt = buildTaskRunnerPrompt("open TextEdit and write a note");
+
+    expect(prompt).toContain("open TextEdit and write a note");
+    expect(prompt).toContain("generic mac tool primitives");
+    expect(prompt).toContain("choose a reasonable default");
+    expect(prompt).toContain("Ask only");
+    expect(prompt).toContain("bridge evidence");
+  });
+});
