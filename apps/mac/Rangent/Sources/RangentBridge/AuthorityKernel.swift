@@ -1,0 +1,169 @@
+import Foundation
+
+public enum LeaseMode: String, Codable, Equatable {
+    case normal
+    case sudo
+}
+
+public struct Lease: Codable, Equatable {
+    public let id: String
+    public let mode: LeaseMode
+    public let subject: String
+    public let intent: String
+    public let allowedMethods: Set<String>
+    public let allowedApps: Set<String>
+    public let allowedPathRoots: Set<String>
+    public let createdFromTranscript: String
+    public let expiresAt: Date
+    public let revoked: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case mode
+        case subject
+        case intent
+        case allowedMethods
+        case allowedApps
+        case allowedPathRoots
+        case createdFromTranscript
+        case expiresAt
+        case revoked
+    }
+
+    public init(
+        id: String,
+        mode: LeaseMode,
+        subject: String,
+        intent: String,
+        allowedMethods: Set<String>,
+        allowedApps: Set<String>,
+        allowedPathRoots: Set<String>,
+        createdFromTranscript: String,
+        expiresAt: Date,
+        revoked: Bool
+    ) {
+        self.id = id
+        self.mode = mode
+        self.subject = subject
+        self.intent = intent
+        self.allowedMethods = allowedMethods
+        self.allowedApps = allowedApps
+        self.allowedPathRoots = allowedPathRoots
+        self.createdFromTranscript = createdFromTranscript
+        self.expiresAt = expiresAt
+        self.revoked = revoked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let expiresAtString = try container.decode(String.self, forKey: .expiresAt)
+
+        guard let expiresAt = Self.decodeExpiresAt(expiresAtString) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .expiresAt,
+                in: container,
+                debugDescription: "expiresAt must be an ISO-8601 datetime string"
+            )
+        }
+
+        self.id = try container.decode(String.self, forKey: .id)
+        self.mode = try container.decode(LeaseMode.self, forKey: .mode)
+        self.subject = try container.decode(String.self, forKey: .subject)
+        self.intent = try container.decode(String.self, forKey: .intent)
+        self.allowedMethods = try container.decode(Set<String>.self, forKey: .allowedMethods)
+        self.allowedApps = try container.decodeIfPresent(Set<String>.self, forKey: .allowedApps) ?? []
+        self.allowedPathRoots = try container.decodeIfPresent(Set<String>.self, forKey: .allowedPathRoots) ?? []
+        self.createdFromTranscript = try container.decode(String.self, forKey: .createdFromTranscript)
+        self.expiresAt = expiresAt
+        self.revoked = try container.decodeIfPresent(Bool.self, forKey: .revoked) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(subject, forKey: .subject)
+        try container.encode(intent, forKey: .intent)
+        try container.encode(allowedMethods, forKey: .allowedMethods)
+        try container.encode(allowedApps, forKey: .allowedApps)
+        try container.encode(allowedPathRoots, forKey: .allowedPathRoots)
+        try container.encode(createdFromTranscript, forKey: .createdFromTranscript)
+        try container.encode(Self.encodeExpiresAt(expiresAt), forKey: .expiresAt)
+        try container.encode(revoked, forKey: .revoked)
+    }
+
+    private static func decodeExpiresAt(_ value: String) -> Date? {
+        iso8601Formatter(includeFractionalSeconds: true).date(from: value)
+            ?? iso8601Formatter(includeFractionalSeconds: false).date(from: value)
+    }
+
+    private static func encodeExpiresAt(_ value: Date) -> String {
+        iso8601Formatter(includeFractionalSeconds: true).string(from: value)
+    }
+
+    private static func iso8601Formatter(includeFractionalSeconds: Bool) -> ISO8601DateFormatter {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = includeFractionalSeconds
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter
+    }
+}
+
+public struct AuthorityDecision: Equatable {
+    public let allowed: Bool
+    public let reason: String
+}
+
+public final class AuthorityKernel {
+    public init() {}
+
+    public func decide(method: String, lease: Lease?, now: Date = Date()) -> AuthorityDecision {
+        if isObservation(method) {
+            return AuthorityDecision(allowed: true, reason: "observation methods are allowed")
+        }
+
+        guard let lease else {
+            return AuthorityDecision(allowed: false, reason: "mutation requires a lease")
+        }
+
+        if lease.revoked {
+            return AuthorityDecision(allowed: false, reason: "lease is revoked")
+        }
+
+        if lease.expiresAt <= now {
+            return AuthorityDecision(allowed: false, reason: "lease is expired")
+        }
+
+        if !lease.allowedMethods.contains(method) {
+            return AuthorityDecision(allowed: false, reason: "method is outside lease scope")
+        }
+
+        if requiresSudo(method) && lease.mode != .sudo {
+            return AuthorityDecision(allowed: false, reason: "method requires sudo lease")
+        }
+
+        return AuthorityDecision(allowed: true, reason: "method is inside lease scope")
+    }
+
+    private func isObservation(_ method: String) -> Bool {
+        Set([
+            "bridge.health",
+            "permissions.status",
+            "apps.frontmost",
+            "apps.listRunning",
+            "windows.list",
+            "screen.capture",
+            "ax.inspect"
+        ]).contains(method)
+    }
+
+    private func requiresSudo(_ method: String) -> Bool {
+        Set([
+            "system.permissions.change",
+            "files.delete",
+            "apps.install"
+        ]).contains(method)
+    }
+}

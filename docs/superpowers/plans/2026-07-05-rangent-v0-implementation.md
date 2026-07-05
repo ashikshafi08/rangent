@@ -1348,8 +1348,102 @@ public struct Lease: Codable, Equatable {
     public let allowedMethods: Set<String>
     public let allowedApps: Set<String>
     public let allowedPathRoots: Set<String>
+    public let createdFromTranscript: String
     public let expiresAt: Date
     public let revoked: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case mode
+        case subject
+        case intent
+        case allowedMethods
+        case allowedApps
+        case allowedPathRoots
+        case createdFromTranscript
+        case expiresAt
+        case revoked
+    }
+
+    public init(
+        id: String,
+        mode: LeaseMode,
+        subject: String,
+        intent: String,
+        allowedMethods: Set<String>,
+        allowedApps: Set<String>,
+        allowedPathRoots: Set<String>,
+        createdFromTranscript: String,
+        expiresAt: Date,
+        revoked: Bool
+    ) {
+        self.id = id
+        self.mode = mode
+        self.subject = subject
+        self.intent = intent
+        self.allowedMethods = allowedMethods
+        self.allowedApps = allowedApps
+        self.allowedPathRoots = allowedPathRoots
+        self.createdFromTranscript = createdFromTranscript
+        self.expiresAt = expiresAt
+        self.revoked = revoked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let expiresAtString = try container.decode(String.self, forKey: .expiresAt)
+
+        guard let expiresAt = Self.decodeExpiresAt(expiresAtString) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .expiresAt,
+                in: container,
+                debugDescription: "expiresAt must be an ISO-8601 datetime string"
+            )
+        }
+
+        self.id = try container.decode(String.self, forKey: .id)
+        self.mode = try container.decode(LeaseMode.self, forKey: .mode)
+        self.subject = try container.decode(String.self, forKey: .subject)
+        self.intent = try container.decode(String.self, forKey: .intent)
+        self.allowedMethods = try container.decode(Set<String>.self, forKey: .allowedMethods)
+        self.allowedApps = try container.decodeIfPresent(Set<String>.self, forKey: .allowedApps) ?? []
+        self.allowedPathRoots = try container.decodeIfPresent(Set<String>.self, forKey: .allowedPathRoots) ?? []
+        self.createdFromTranscript = try container.decode(String.self, forKey: .createdFromTranscript)
+        self.expiresAt = expiresAt
+        self.revoked = try container.decodeIfPresent(Bool.self, forKey: .revoked) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(subject, forKey: .subject)
+        try container.encode(intent, forKey: .intent)
+        try container.encode(allowedMethods, forKey: .allowedMethods)
+        try container.encode(allowedApps, forKey: .allowedApps)
+        try container.encode(allowedPathRoots, forKey: .allowedPathRoots)
+        try container.encode(createdFromTranscript, forKey: .createdFromTranscript)
+        try container.encode(Self.encodeExpiresAt(expiresAt), forKey: .expiresAt)
+        try container.encode(revoked, forKey: .revoked)
+    }
+
+    private static func decodeExpiresAt(_ value: String) -> Date? {
+        iso8601Formatter(includeFractionalSeconds: true).date(from: value)
+            ?? iso8601Formatter(includeFractionalSeconds: false).date(from: value)
+    }
+
+    private static func encodeExpiresAt(_ value: Date) -> String {
+        iso8601Formatter(includeFractionalSeconds: true).string(from: value)
+    }
+
+    private static func iso8601Formatter(includeFractionalSeconds: Bool) -> ISO8601DateFormatter {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = includeFractionalSeconds
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter
+    }
 }
 
 public struct AuthorityDecision: Equatable {
@@ -1419,40 +1513,247 @@ import XCTest
 @testable import RangentBridge
 
 final class AuthorityKernelTests: XCTestCase {
-    func testAllowsObservationWithoutLease() {
-        let kernel = AuthorityKernel()
+    func testDecodesTypeScriptLeaseFixture() throws {
+        let data = """
+        {
+          "id": "lease_1",
+          "mode": "normal",
+          "subject": "TextEdit demo",
+          "intent": "write a demo note",
+          "allowedMethods": ["apps.open", "input.type"],
+          "allowedApps": ["com.apple.TextEdit"],
+          "allowedPathRoots": [],
+          "createdFromTranscript": "Open TextEdit and write a demo note.",
+          "expiresAt": "2026-07-05T15:00:00.000Z",
+          "revoked": false
+        }
+        """.data(using: .utf8)!
 
-        let decision = kernel.decide(method: "apps.frontmost", lease: nil)
+        let lease = try JSONDecoder().decode(Lease.self, from: data)
 
-        XCTAssertTrue(decision.allowed)
+        XCTAssertEqual(lease.id, "lease_1")
+        XCTAssertEqual(lease.mode, .normal)
+        XCTAssertEqual(lease.subject, "TextEdit demo")
+        XCTAssertEqual(lease.intent, "write a demo note")
+        XCTAssertEqual(lease.allowedMethods, ["apps.open", "input.type"])
+        XCTAssertEqual(lease.allowedApps, ["com.apple.TextEdit"])
+        XCTAssertEqual(lease.allowedPathRoots, [])
+        XCTAssertEqual(lease.createdFromTranscript, "Open TextEdit and write a demo note.")
+        XCTAssertEqual(lease.expiresAt, Date(timeIntervalSince1970: 1_783_263_600))
+        XCTAssertFalse(lease.revoked)
     }
 
-    func testDeniesMutationWithoutLease() {
-        let kernel = AuthorityKernel()
+    func testDecodesTypeScriptLeaseFixtureWithDefaultedFieldsOmitted() throws {
+        let data = """
+        {
+          "id": "lease_1",
+          "mode": "normal",
+          "subject": "TextEdit demo",
+          "intent": "write a demo note",
+          "allowedMethods": ["apps.open", "input.type"],
+          "createdFromTranscript": "Open TextEdit and write a demo note.",
+          "expiresAt": "2026-07-05T15:00:00.000Z"
+        }
+        """.data(using: .utf8)!
 
-        let decision = kernel.decide(method: "input.type", lease: nil)
+        let lease = try JSONDecoder().decode(Lease.self, from: data)
 
-        XCTAssertFalse(decision.allowed)
-        XCTAssertEqual(decision.reason, "mutation requires a lease")
+        XCTAssertEqual(lease.allowedApps, [])
+        XCTAssertEqual(lease.allowedPathRoots, [])
+        XCTAssertFalse(lease.revoked)
     }
 
-    func testAllowsMutationInsideLease() {
-        let now = Date(timeIntervalSince1970: 100)
-        let lease = Lease(
-            id: "lease_1",
-            mode: .normal,
-            subject: "TextEdit demo",
-            intent: "type a demo note",
+    func testEncodesLeaseExpiryAsIso8601String() throws {
+        let lease = makeLease(
             allowedMethods: ["input.type"],
-            allowedApps: ["com.apple.TextEdit"],
-            allowedPathRoots: [],
-            expiresAt: Date(timeIntervalSince1970: 200),
-            revoked: false
+            expiresAt: Date(timeIntervalSince1970: 1_783_263_600)
         )
 
-        let decision = AuthorityKernel().decide(method: "input.type", lease: lease, now: now)
+        let data = try JSONEncoder().encode(lease)
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
 
-        XCTAssertTrue(decision.allowed)
+        XCTAssertEqual(object["createdFromTranscript"] as? String, "Open TextEdit and write a demo note.")
+        XCTAssertEqual(object["expiresAt"] as? String, "2026-07-05T15:00:00.000Z")
+    }
+
+    func testAllowsObservationMethodsWithoutLease() {
+        let kernel = AuthorityKernel()
+
+        for method in observationMethods {
+            let decision = kernel.decide(method: method, lease: nil)
+
+            XCTAssertTrue(decision.allowed, method)
+            XCTAssertEqual(decision.reason, "observation methods are allowed", method)
+        }
+    }
+
+    func testNormalMutationMethodsRequireLeaseAndAllowScopedNormalLease() {
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in normalMutationMethods {
+            let denial = kernel.decide(method: method, lease: nil, now: now)
+
+            XCTAssertFalse(denial.allowed, method)
+            XCTAssertEqual(denial.reason, "mutation requires a lease", method)
+
+            let lease = makeLease(
+                mode: .normal,
+                allowedMethods: [method],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+            let allowance = kernel.decide(method: method, lease: lease, now: now)
+
+            XCTAssertTrue(allowance.allowed, method)
+            XCTAssertEqual(allowance.reason, "method is inside lease scope", method)
+        }
+    }
+
+    func testSudoMethodsRequireSudoLease() {
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in sudoMethods {
+            let normalLease = makeLease(
+                mode: .normal,
+                allowedMethods: [method],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+
+            let denial = kernel.decide(method: method, lease: normalLease, now: now)
+
+            XCTAssertFalse(denial.allowed, method)
+            XCTAssertEqual(denial.reason, "method requires sudo lease", method)
+
+            let sudoLease = makeLease(
+                mode: .sudo,
+                allowedMethods: [method],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+            let allowance = kernel.decide(method: method, lease: sudoLease, now: now)
+
+            XCTAssertTrue(allowance.allowed, method)
+            XCTAssertEqual(allowance.reason, "method is inside lease scope", method)
+        }
+    }
+
+    func testDeniesRevokedLease() {
+        let lease = makeLease(
+            allowedMethods: ["input.type"],
+            expiresAt: Date(timeIntervalSince1970: 200),
+            revoked: true
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "input.type",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "lease is revoked")
+    }
+
+    func testDeniesExpiredLease() {
+        let lease = makeLease(
+            allowedMethods: ["input.type"],
+            expiresAt: Date(timeIntervalSince1970: 100)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "input.type",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "lease is expired")
+    }
+
+    func testDeniesMethodOutsideLeaseScope() {
+        let lease = makeLease(
+            allowedMethods: ["input.type"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "input.click",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "method is outside lease scope")
+    }
+
+    func testDeniesSudoMethodWithoutSudoLease() {
+        let lease = makeLease(
+            mode: .normal,
+            allowedMethods: ["files.delete"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.delete",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "method requires sudo lease")
+    }
+
+    private func makeLease(
+        mode: LeaseMode = .normal,
+        allowedMethods: Set<String>,
+        expiresAt: Date,
+        revoked: Bool = false
+    ) -> Lease {
+        Lease(
+            id: "lease_1",
+            mode: mode,
+            subject: "TextEdit demo",
+            intent: "type a demo note",
+            allowedMethods: allowedMethods,
+            allowedApps: ["com.apple.TextEdit"],
+            allowedPathRoots: [],
+            createdFromTranscript: "Open TextEdit and write a demo note.",
+            expiresAt: expiresAt,
+            revoked: revoked
+        )
+    }
+
+    private var observationMethods: [String] {
+        [
+            "bridge.health",
+            "permissions.status",
+            "apps.frontmost",
+            "apps.listRunning",
+            "windows.list",
+            "screen.capture",
+            "ax.inspect"
+        ]
+    }
+
+    private var normalMutationMethods: [String] {
+        [
+            "apps.open",
+            "apps.activate",
+            "input.click",
+            "input.type",
+            "input.hotkey",
+            "files.read",
+            "files.write",
+            "verify.fileExists"
+        ]
+    }
+
+    private var sudoMethods: [String] {
+        [
+            "system.permissions.change",
+            "files.delete",
+            "apps.install"
+        ]
     }
 }
 ```
@@ -1461,7 +1762,7 @@ final class AuthorityKernelTests: XCTestCase {
 
 ```bash
 swift test --package-path apps/mac/Rangent
-git add apps/mac/Rangent
+git add apps/mac/Rangent docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md
 git commit -m "feat(authority): enforce leases for mutation"
 ```
 
@@ -1590,7 +1891,7 @@ public final class AppAdapter {
 
 - [ ] **Step 2: Dispatch app methods**
 
-Add these cases to `BridgeDispatcher`:
+Add these cases to `BridgeDispatcher`. `apps.frontmost` and `apps.listRunning` are observations. `apps.open` and `apps.activate` are mutations: resolve `request.leaseId` to a `Lease` before dispatch, let `resolveLease(id:)` return `nil` for missing or unknown lease IDs, and call `AuthorityKernel().decide(method:lease:now:)` before invoking `AppAdapter`.
 
 ```swift
 case "apps.frontmost":
@@ -1598,6 +1899,11 @@ case "apps.frontmost":
 case "apps.listRunning":
     return .success(id: request.id, result: AppAdapter().listRunning())
 case "apps.open":
+    let openLease = resolveLease(id: request.leaseId)
+    let openDecision = AuthorityKernel().decide(method: "apps.open", lease: openLease)
+    guard openDecision.allowed else {
+        return .failure(id: request.id, error: BridgeError(code: "authority_denied", message: openDecision.reason, recoverable: true))
+    }
     let bundleId = request.params["bundleIdentifier"]
     guard case let .string(bundleIdentifier) = bundleId else {
         return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))
@@ -1605,6 +1911,11 @@ case "apps.open":
     let opened = AppAdapter().open(bundleIdentifier: bundleIdentifier)
     return .success(id: request.id, result: .object(["opened": .bool(opened)]))
 case "apps.activate":
+    let activateLease = resolveLease(id: request.leaseId)
+    let activateDecision = AuthorityKernel().decide(method: "apps.activate", lease: activateLease)
+    guard activateDecision.allowed else {
+        return .failure(id: request.id, error: BridgeError(code: "authority_denied", message: activateDecision.reason, recoverable: true))
+    }
     let bundleId = request.params["bundleIdentifier"]
     guard case let .string(bundleIdentifier) = bundleId else {
         return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))

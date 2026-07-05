@@ -1,0 +1,247 @@
+import XCTest
+@testable import RangentBridge
+
+final class AuthorityKernelTests: XCTestCase {
+    func testDecodesTypeScriptLeaseFixture() throws {
+        let data = """
+        {
+          "id": "lease_1",
+          "mode": "normal",
+          "subject": "TextEdit demo",
+          "intent": "write a demo note",
+          "allowedMethods": ["apps.open", "input.type"],
+          "allowedApps": ["com.apple.TextEdit"],
+          "allowedPathRoots": [],
+          "createdFromTranscript": "Open TextEdit and write a demo note.",
+          "expiresAt": "2026-07-05T15:00:00.000Z",
+          "revoked": false
+        }
+        """.data(using: .utf8)!
+
+        let lease = try JSONDecoder().decode(Lease.self, from: data)
+
+        XCTAssertEqual(lease.id, "lease_1")
+        XCTAssertEqual(lease.mode, .normal)
+        XCTAssertEqual(lease.subject, "TextEdit demo")
+        XCTAssertEqual(lease.intent, "write a demo note")
+        XCTAssertEqual(lease.allowedMethods, ["apps.open", "input.type"])
+        XCTAssertEqual(lease.allowedApps, ["com.apple.TextEdit"])
+        XCTAssertEqual(lease.allowedPathRoots, [])
+        XCTAssertEqual(lease.createdFromTranscript, "Open TextEdit and write a demo note.")
+        XCTAssertEqual(lease.expiresAt, Date(timeIntervalSince1970: 1_783_263_600))
+        XCTAssertFalse(lease.revoked)
+    }
+
+    func testDecodesTypeScriptLeaseFixtureWithDefaultedFieldsOmitted() throws {
+        let data = """
+        {
+          "id": "lease_1",
+          "mode": "normal",
+          "subject": "TextEdit demo",
+          "intent": "write a demo note",
+          "allowedMethods": ["apps.open", "input.type"],
+          "createdFromTranscript": "Open TextEdit and write a demo note.",
+          "expiresAt": "2026-07-05T15:00:00.000Z"
+        }
+        """.data(using: .utf8)!
+
+        let lease = try JSONDecoder().decode(Lease.self, from: data)
+
+        XCTAssertEqual(lease.allowedApps, [])
+        XCTAssertEqual(lease.allowedPathRoots, [])
+        XCTAssertFalse(lease.revoked)
+    }
+
+    func testEncodesLeaseExpiryAsIso8601String() throws {
+        let lease = makeLease(
+            allowedMethods: ["input.type"],
+            expiresAt: Date(timeIntervalSince1970: 1_783_263_600)
+        )
+
+        let data = try JSONEncoder().encode(lease)
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+
+        XCTAssertEqual(object["createdFromTranscript"] as? String, "Open TextEdit and write a demo note.")
+        XCTAssertEqual(object["expiresAt"] as? String, "2026-07-05T15:00:00.000Z")
+    }
+
+    func testAllowsObservationMethodsWithoutLease() {
+        let kernel = AuthorityKernel()
+
+        for method in observationMethods {
+            let decision = kernel.decide(method: method, lease: nil)
+
+            XCTAssertTrue(decision.allowed, method)
+            XCTAssertEqual(decision.reason, "observation methods are allowed", method)
+        }
+    }
+
+    func testNormalMutationMethodsRequireLeaseAndAllowScopedNormalLease() {
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in normalMutationMethods {
+            let denial = kernel.decide(method: method, lease: nil, now: now)
+
+            XCTAssertFalse(denial.allowed, method)
+            XCTAssertEqual(denial.reason, "mutation requires a lease", method)
+
+            let lease = makeLease(
+                mode: .normal,
+                allowedMethods: [method],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+            let allowance = kernel.decide(method: method, lease: lease, now: now)
+
+            XCTAssertTrue(allowance.allowed, method)
+            XCTAssertEqual(allowance.reason, "method is inside lease scope", method)
+        }
+    }
+
+    func testSudoMethodsRequireSudoLease() {
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in sudoMethods {
+            let normalLease = makeLease(
+                mode: .normal,
+                allowedMethods: [method],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+
+            let denial = kernel.decide(method: method, lease: normalLease, now: now)
+
+            XCTAssertFalse(denial.allowed, method)
+            XCTAssertEqual(denial.reason, "method requires sudo lease", method)
+
+            let sudoLease = makeLease(
+                mode: .sudo,
+                allowedMethods: [method],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+            let allowance = kernel.decide(method: method, lease: sudoLease, now: now)
+
+            XCTAssertTrue(allowance.allowed, method)
+            XCTAssertEqual(allowance.reason, "method is inside lease scope", method)
+        }
+    }
+
+    func testDeniesRevokedLease() {
+        let lease = makeLease(
+            allowedMethods: ["input.type"],
+            expiresAt: Date(timeIntervalSince1970: 200),
+            revoked: true
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "input.type",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "lease is revoked")
+    }
+
+    func testDeniesExpiredLease() {
+        let lease = makeLease(
+            allowedMethods: ["input.type"],
+            expiresAt: Date(timeIntervalSince1970: 100)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "input.type",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "lease is expired")
+    }
+
+    func testDeniesMethodOutsideLeaseScope() {
+        let lease = makeLease(
+            allowedMethods: ["input.type"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "input.click",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "method is outside lease scope")
+    }
+
+    func testDeniesSudoMethodWithoutSudoLease() {
+        let lease = makeLease(
+            mode: .normal,
+            allowedMethods: ["files.delete"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.delete",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "method requires sudo lease")
+    }
+
+    private func makeLease(
+        mode: LeaseMode = .normal,
+        allowedMethods: Set<String>,
+        expiresAt: Date,
+        revoked: Bool = false
+    ) -> Lease {
+        Lease(
+            id: "lease_1",
+            mode: mode,
+            subject: "TextEdit demo",
+            intent: "type a demo note",
+            allowedMethods: allowedMethods,
+            allowedApps: ["com.apple.TextEdit"],
+            allowedPathRoots: [],
+            createdFromTranscript: "Open TextEdit and write a demo note.",
+            expiresAt: expiresAt,
+            revoked: revoked
+        )
+    }
+
+    private var observationMethods: [String] {
+        [
+            "bridge.health",
+            "permissions.status",
+            "apps.frontmost",
+            "apps.listRunning",
+            "windows.list",
+            "screen.capture",
+            "ax.inspect"
+        ]
+    }
+
+    private var normalMutationMethods: [String] {
+        [
+            "apps.open",
+            "apps.activate",
+            "input.click",
+            "input.type",
+            "input.hotkey",
+            "files.read",
+            "files.write",
+            "verify.fileExists"
+        ]
+    }
+
+    private var sudoMethods: [String] {
+        [
+            "system.permissions.change",
+            "files.delete",
+            "apps.install"
+        ]
+    }
+}
