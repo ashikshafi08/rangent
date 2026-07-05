@@ -14,6 +14,7 @@ protocol AppLaunching: AnyObject, Sendable {
     func urlForApplication(withBundleIdentifier bundleIdentifier: String) -> URL?
     func openApplication(at applicationURL: URL, configuration: NSWorkspace.OpenConfiguration)
     func runningApplication(withBundleIdentifier bundleIdentifier: String) -> (any ApplicationActivating)?
+    func frontmostBundleIdentifier() -> String?
 }
 
 private final class NSWorkspaceAppLauncher: AppLaunching, @unchecked Sendable {
@@ -27,6 +28,10 @@ private final class NSWorkspaceAppLauncher: AppLaunching, @unchecked Sendable {
 
     func runningApplication(withBundleIdentifier bundleIdentifier: String) -> (any ApplicationActivating)? {
         NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleIdentifier }
+    }
+
+    func frontmostBundleIdentifier() -> String? {
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier
     }
 }
 
@@ -90,7 +95,7 @@ public final class AppAdapter: AppAdapting {
         }
 
         activate(app)
-        _ = waitForActiveApplication(bundleIdentifier: bundleIdentifier)
+        _ = waitForFrontmostApplication(bundleIdentifier: bundleIdentifier)
         return true
     }
 
@@ -99,12 +104,11 @@ public final class AppAdapter: AppAdapting {
             return false
         }
 
-        guard !app.isActive else {
-            return true
+        if !app.isActive {
+            activate(app)
         }
 
-        activate(app)
-        return waitForActiveApplication(bundleIdentifier: bundleIdentifier)
+        return waitForFrontmostApplication(bundleIdentifier: bundleIdentifier)
     }
 
     private func activate(_ app: any ApplicationActivating) {
@@ -131,9 +135,9 @@ public final class AppAdapter: AppAdapting {
         return nil
     }
 
-    private func waitForActiveApplication(bundleIdentifier: String) -> Bool {
+    private func waitForFrontmostApplication(bundleIdentifier: String) -> Bool {
         for attempt in 0..<runningApplicationPollAttempts {
-            if appLauncher.runningApplication(withBundleIdentifier: bundleIdentifier)?.isActive == true {
+            if appLauncher.frontmostBundleIdentifier() == bundleIdentifier {
                 return true
             }
 

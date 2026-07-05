@@ -9,6 +9,7 @@ final class AppAdapterTests: XCTestCase {
         let app = FakeRunningApplication(bundleIdentifier: "com.example.App")
         workspace.applicationURLs["com.example.App"] = url
         workspace.runningApplicationResults = [nil, app, app]
+        workspace.frontmostBundleIdentifierResults = [nil, "com.example.App"]
         let adapter = AppAdapter(
             appLauncher: workspace,
             runningApplicationPollAttempts: 3,
@@ -23,7 +24,7 @@ final class AppAdapterTests: XCTestCase {
         XCTAssertEqual(workspace.openedApplicationURLs, [url])
         XCTAssertEqual(workspace.openConfigurationActivates, [true])
         XCTAssertEqual(workspace.openConfigurationCreatesNewInstances, [false])
-        XCTAssertEqual(workspace.sleepIntervals, [0.25])
+        XCTAssertEqual(workspace.sleepIntervals, [0.25, 0.25])
         XCTAssertEqual(app.activationOptions.count, 1)
         XCTAssertTrue(app.activationOptions[0].contains(.activateAllWindows))
     }
@@ -32,6 +33,7 @@ final class AppAdapterTests: XCTestCase {
         let workspace = FakeAppLauncher()
         let app = FakeRunningApplication(bundleIdentifier: "com.example.App")
         workspace.runningApplicationResults = [nil, app, app]
+        workspace.frontmostBundleIdentifierResults = [nil, "com.example.App"]
         let adapter = AppAdapter(
             appLauncher: workspace,
             runningApplicationPollAttempts: 3,
@@ -44,12 +46,32 @@ final class AppAdapterTests: XCTestCase {
         XCTAssertTrue(activated)
         XCTAssertEqual(workspace.runningApplicationLookups, [
             "com.example.App",
-            "com.example.App",
             "com.example.App"
         ])
-        XCTAssertEqual(workspace.sleepIntervals, [0.25])
+        XCTAssertEqual(workspace.frontmostBundleIdentifierLookups, 2)
+        XCTAssertEqual(workspace.sleepIntervals, [0.25, 0.25])
         XCTAssertEqual(app.activationOptions.count, 1)
         XCTAssertTrue(app.activationOptions[0].contains(.activateAllWindows))
+    }
+
+    func testActivateReturnsFalseWhenTargetNeverBecomesFrontmost() {
+        let workspace = FakeAppLauncher()
+        let app = FakeRunningApplication(bundleIdentifier: "com.example.App")
+        workspace.runningApplicationResults = [app]
+        workspace.frontmostBundleIdentifierResults = ["com.other.App", "com.other.App"]
+        let adapter = AppAdapter(
+            appLauncher: workspace,
+            runningApplicationPollAttempts: 2,
+            pollInterval: 0.25,
+            sleep: { workspace.sleepIntervals.append($0) }
+        )
+
+        let activated = adapter.activate(bundleIdentifier: "com.example.App")
+
+        XCTAssertFalse(activated)
+        XCTAssertEqual(workspace.frontmostBundleIdentifierLookups, 2)
+        XCTAssertEqual(workspace.sleepIntervals, [0.25])
+        XCTAssertEqual(app.activationOptions.count, 1)
     }
 }
 
@@ -61,6 +83,8 @@ private final class FakeAppLauncher: AppLaunching, @unchecked Sendable {
     private(set) var openConfigurationActivates: [Bool] = []
     private(set) var openConfigurationCreatesNewInstances: [Bool] = []
     private(set) var runningApplicationLookups: [String] = []
+    private(set) var frontmostBundleIdentifierLookups = 0
+    var frontmostBundleIdentifierResults: [String?] = []
     var sleepIntervals: [TimeInterval] = []
 
     func urlForApplication(withBundleIdentifier bundleIdentifier: String) -> URL? {
@@ -81,6 +105,15 @@ private final class FakeAppLauncher: AppLaunching, @unchecked Sendable {
         }
 
         return runningApplicationResults.removeFirst()
+    }
+
+    func frontmostBundleIdentifier() -> String? {
+        frontmostBundleIdentifierLookups += 1
+        guard !frontmostBundleIdentifierResults.isEmpty else {
+            return nil
+        }
+
+        return frontmostBundleIdentifierResults.removeFirst()
     }
 }
 
