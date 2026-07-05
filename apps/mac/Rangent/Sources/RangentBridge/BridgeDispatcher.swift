@@ -109,16 +109,24 @@ public final class BridgeDispatcher: Sendable {
                 )
             }
 
+            let targetBundleIdentifier = frontmostBundleIdentifier()
             let decision = AuthorityKernel().decide(
                 method: "input.click",
-                lease: resolveLease(id: request.leaseId)
+                lease: resolveLease(id: request.leaseId),
+                targetBundleIdentifier: targetBundleIdentifier
             )
             guard decision.allowed else {
                 return authorityDeniedResponse(id: request.id, reason: decision.reason)
             }
+            guard let targetBundleIdentifier else {
+                return authorityDeniedResponse(id: request.id, reason: "app target is required")
+            }
 
             let clicked = inputAdapter.click(x: point.x, y: point.y)
-            return .success(id: request.id, result: .object(["clicked": .bool(clicked)]))
+            return .success(id: request.id, result: .object([
+                "clicked": .bool(clicked),
+                "targetBundleIdentifier": .string(targetBundleIdentifier)
+            ]))
         case "input.type":
             guard let text = text(from: request) else {
                 return invalidParamsResponse(
@@ -127,16 +135,24 @@ public final class BridgeDispatcher: Sendable {
                 )
             }
 
+            let targetBundleIdentifier = frontmostBundleIdentifier()
             let decision = AuthorityKernel().decide(
                 method: "input.type",
-                lease: resolveLease(id: request.leaseId)
+                lease: resolveLease(id: request.leaseId),
+                targetBundleIdentifier: targetBundleIdentifier
             )
             guard decision.allowed else {
                 return authorityDeniedResponse(id: request.id, reason: decision.reason)
             }
+            guard let targetBundleIdentifier else {
+                return authorityDeniedResponse(id: request.id, reason: "app target is required")
+            }
 
             let typed = inputAdapter.type(text: text)
-            return .success(id: request.id, result: .object(["typed": .bool(typed)]))
+            return .success(id: request.id, result: .object([
+                "typed": .bool(typed),
+                "targetBundleIdentifier": .string(targetBundleIdentifier)
+            ]))
         case "input.hotkey":
             guard let keys = hotkeyKeys(from: request) else {
                 return invalidParamsResponse(
@@ -145,16 +161,24 @@ public final class BridgeDispatcher: Sendable {
                 )
             }
 
+            let targetBundleIdentifier = frontmostBundleIdentifier()
             let decision = AuthorityKernel().decide(
                 method: "input.hotkey",
-                lease: resolveLease(id: request.leaseId)
+                lease: resolveLease(id: request.leaseId),
+                targetBundleIdentifier: targetBundleIdentifier
             )
             guard decision.allowed else {
                 return authorityDeniedResponse(id: request.id, reason: decision.reason)
             }
+            guard let targetBundleIdentifier else {
+                return authorityDeniedResponse(id: request.id, reason: "app target is required")
+            }
 
             let pressed = inputAdapter.hotkey(keys: keys)
-            return .success(id: request.id, result: .object(["pressed": .bool(pressed)]))
+            return .success(id: request.id, result: .object([
+                "pressed": .bool(pressed),
+                "targetBundleIdentifier": .string(targetBundleIdentifier)
+            ]))
         case "files.write":
             guard let path = filePath(from: request) else {
                 return invalidParamsResponse(
@@ -253,6 +277,16 @@ public final class BridgeDispatcher: Sendable {
 
     private func bundleIdentifier(from request: BridgeRequest) -> String? {
         guard case let .string(bundleIdentifier) = request.params["bundleIdentifier"],
+              !bundleIdentifier.isEmpty
+        else {
+            return nil
+        }
+
+        return bundleIdentifier
+    }
+
+    private func frontmostBundleIdentifier() -> String? {
+        guard case let .string(bundleIdentifier) = appAdapter.frontmost()["bundleId"],
               !bundleIdentifier.isEmpty
         else {
             return nil

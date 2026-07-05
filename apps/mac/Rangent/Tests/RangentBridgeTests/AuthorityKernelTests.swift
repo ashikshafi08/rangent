@@ -76,22 +76,58 @@ final class AuthorityKernelTests: XCTestCase {
         }
     }
 
-    func testNormalMutationMethodsRequireLeaseAndAllowScopedNormalLease() {
+    func testInputMutationMethodsRequireLeaseTargetAndAllowedApp() {
         let kernel = AuthorityKernel()
         let now = Date(timeIntervalSince1970: 100)
 
-        for method in normalMutationMethods {
-            let denial = kernel.decide(method: method, lease: nil, now: now)
+        for method in inputMutationMethods {
+            let noLease = kernel.decide(
+                method: method,
+                lease: nil,
+                targetBundleIdentifier: "com.apple.TextEdit",
+                now: now
+            )
 
-            XCTAssertFalse(denial.allowed, method)
-            XCTAssertEqual(denial.reason, "mutation requires a lease", method)
+            XCTAssertFalse(noLease.allowed, method)
+            XCTAssertEqual(noLease.reason, "mutation requires a lease", method)
 
             let lease = makeLease(
                 mode: .normal,
                 allowedMethods: [method],
+                allowedApps: ["com.apple.TextEdit"],
                 expiresAt: Date(timeIntervalSince1970: 200)
             )
-            let allowance = kernel.decide(method: method, lease: lease, now: now)
+            let missingTarget = kernel.decide(method: method, lease: lease, now: now)
+
+            XCTAssertFalse(missingTarget.allowed, method)
+            XCTAssertEqual(missingTarget.reason, "app target is required", method)
+
+            let emptyTarget = kernel.decide(
+                method: method,
+                lease: lease,
+                targetBundleIdentifier: "",
+                now: now
+            )
+
+            XCTAssertFalse(emptyTarget.allowed, method)
+            XCTAssertEqual(emptyTarget.reason, "app target is required", method)
+
+            let outsideScope = kernel.decide(
+                method: method,
+                lease: lease,
+                targetBundleIdentifier: "com.apple.Notes",
+                now: now
+            )
+
+            XCTAssertFalse(outsideScope.allowed, method)
+            XCTAssertEqual(outsideScope.reason, "app target is outside lease scope", method)
+
+            let allowance = kernel.decide(
+                method: method,
+                lease: lease,
+                targetBundleIdentifier: "com.apple.TextEdit",
+                now: now
+            )
 
             XCTAssertTrue(allowance.allowed, method)
             XCTAssertEqual(allowance.reason, "method is inside lease scope", method)
@@ -578,7 +614,7 @@ final class AuthorityKernelTests: XCTestCase {
         ]
     }
 
-    private var normalMutationMethods: [String] {
+    private var inputMutationMethods: [String] {
         [
             "input.click",
             "input.type",

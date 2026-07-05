@@ -188,7 +188,10 @@ public final class AuthorityKernel {
     private func isAppMutation(_ method: String) -> Bool {
         Set([
             "apps.open",
-            "apps.activate"
+            "apps.activate",
+            "input.click",
+            "input.type",
+            "input.hotkey"
         ]).contains(method)
     }
 

@@ -81,8 +81,10 @@ final class BridgeDispatcherInputTests: XCTestCase {
     }
 
     func testInputMutationsWithoutLeaseAreDeniedBeforeAdapterCalls() {
+        let appAdapter = SpyInputAppAdapter()
+        appAdapter.frontmostResult = ["bundleId": .string("com.apple.TextEdit")]
         let inputAdapter = SpyInputAdapter()
-        let dispatcher = BridgeDispatcher(inputAdapter: inputAdapter)
+        let dispatcher = BridgeDispatcher(appAdapter: appAdapter, inputAdapter: inputAdapter)
 
         let responses = inputRequests(leaseId: nil).map { dispatcher.handle($0) }
 
@@ -109,8 +111,11 @@ final class BridgeDispatcherInputTests: XCTestCase {
     }
 
     func testInputMutationsWithOutOfScopeLeaseAreDeniedBeforeAdapterCalls() {
+        let appAdapter = SpyInputAppAdapter()
+        appAdapter.frontmostResult = ["bundleId": .string("com.apple.TextEdit")]
         let inputAdapter = SpyInputAdapter()
         let dispatcher = BridgeDispatcher(
+            appAdapter: appAdapter,
             inputAdapter: inputAdapter,
             leaseResolver: { leaseId in
                 leaseId == "lease_input"
@@ -143,9 +148,98 @@ final class BridgeDispatcherInputTests: XCTestCase {
         XCTAssertEqual(inputAdapter.hotkeys, [])
     }
 
+    func testInputMutationsWithOutsideFrontmostAppAreDeniedBeforeAdapterCalls() {
+        for bundleIdentifier in ["com.apple.loginwindow", "com.apple.Notes"] {
+            let appAdapter = SpyInputAppAdapter()
+            appAdapter.frontmostResult = ["bundleId": .string(bundleIdentifier)]
+            let inputAdapter = SpyInputAdapter()
+            let dispatcher = BridgeDispatcher(
+                appAdapter: appAdapter,
+                inputAdapter: inputAdapter,
+                leaseResolver: { leaseId in
+                    leaseId == "lease_input"
+                        ? makeInputLease(allowedMethods: ["input.click", "input.type", "input.hotkey"])
+                        : nil
+                }
+            )
+
+            let responses = inputRequests(leaseId: "lease_input").map { dispatcher.handle($0) }
+
+            XCTAssertEqual(responses, [
+                BridgeResponse.failure(id: "req_click", error: BridgeError(
+                    code: "authority_denied",
+                    message: "app target is outside lease scope",
+                    recoverable: true
+                )),
+                BridgeResponse.failure(id: "req_type", error: BridgeError(
+                    code: "authority_denied",
+                    message: "app target is outside lease scope",
+                    recoverable: true
+                )),
+                BridgeResponse.failure(id: "req_hotkey", error: BridgeError(
+                    code: "authority_denied",
+                    message: "app target is outside lease scope",
+                    recoverable: true
+                ))
+            ], bundleIdentifier)
+            XCTAssertEqual(inputAdapter.clicks, [], bundleIdentifier)
+            XCTAssertEqual(inputAdapter.typedTexts, [], bundleIdentifier)
+            XCTAssertEqual(inputAdapter.hotkeys, [], bundleIdentifier)
+        }
+    }
+
+    func testInputMutationsWithMissingFrontmostBundleAreDeniedBeforeAdapterCalls() {
+        let frontmostResults: [[String: JSONValue]] = [
+            [:],
+            ["bundleId": .null],
+            ["bundleId": .string("")]
+        ]
+
+        for frontmostResult in frontmostResults {
+            let appAdapter = SpyInputAppAdapter()
+            appAdapter.frontmostResult = frontmostResult
+            let inputAdapter = SpyInputAdapter()
+            let dispatcher = BridgeDispatcher(
+                appAdapter: appAdapter,
+                inputAdapter: inputAdapter,
+                leaseResolver: { leaseId in
+                    leaseId == "lease_input"
+                        ? makeInputLease(allowedMethods: ["input.click", "input.type", "input.hotkey"])
+                        : nil
+                }
+            )
+
+            let responses = inputRequests(leaseId: "lease_input").map { dispatcher.handle($0) }
+
+            XCTAssertEqual(responses, [
+                BridgeResponse.failure(id: "req_click", error: BridgeError(
+                    code: "authority_denied",
+                    message: "app target is required",
+                    recoverable: true
+                )),
+                BridgeResponse.failure(id: "req_type", error: BridgeError(
+                    code: "authority_denied",
+                    message: "app target is required",
+                    recoverable: true
+                )),
+                BridgeResponse.failure(id: "req_hotkey", error: BridgeError(
+                    code: "authority_denied",
+                    message: "app target is required",
+                    recoverable: true
+                ))
+            ])
+            XCTAssertEqual(inputAdapter.clicks, [])
+            XCTAssertEqual(inputAdapter.typedTexts, [])
+            XCTAssertEqual(inputAdapter.hotkeys, [])
+        }
+    }
+
     func testInputClickWithMatchingLeaseCallsAdapterAndReturnsJsonCompatibleResponse() throws {
+        let appAdapter = SpyInputAppAdapter()
+        appAdapter.frontmostResult = ["bundleId": .string("com.apple.TextEdit")]
         let inputAdapter = SpyInputAdapter()
         let dispatcher = BridgeDispatcher(
+            appAdapter: appAdapter,
             inputAdapter: inputAdapter,
             leaseResolver: { leaseId in
                 leaseId == "lease_input"
@@ -169,12 +263,16 @@ final class BridgeDispatcherInputTests: XCTestCase {
         XCTAssertEqual(object["id"] as? String, "req_click")
         XCTAssertEqual(object["ok"] as? Bool, true)
         XCTAssertEqual((object["result"] as? [String: Any])?["clicked"] as? Bool, true)
+        XCTAssertEqual((object["result"] as? [String: Any])?["targetBundleIdentifier"] as? String, "com.apple.TextEdit")
         XCTAssertEqual(inputAdapter.clicks, [InputClick(x: 12.5, y: 24)])
     }
 
     func testInputTypeWithMatchingLeaseCallsAdapterAndReturnsJsonCompatibleResponse() throws {
+        let appAdapter = SpyInputAppAdapter()
+        appAdapter.frontmostResult = ["bundleId": .string("com.apple.TextEdit")]
         let inputAdapter = SpyInputAdapter()
         let dispatcher = BridgeDispatcher(
+            appAdapter: appAdapter,
             inputAdapter: inputAdapter,
             leaseResolver: { leaseId in
                 leaseId == "lease_input"
@@ -195,12 +293,16 @@ final class BridgeDispatcherInputTests: XCTestCase {
         XCTAssertEqual(object["id"] as? String, "req_type")
         XCTAssertEqual(object["ok"] as? Bool, true)
         XCTAssertEqual((object["result"] as? [String: Any])?["typed"] as? Bool, true)
+        XCTAssertEqual((object["result"] as? [String: Any])?["targetBundleIdentifier"] as? String, "com.apple.TextEdit")
         XCTAssertEqual(inputAdapter.typedTexts, ["hello"])
     }
 
     func testInputHotkeyWithMatchingLeaseCallsAdapterAndReturnsJsonCompatibleResponse() throws {
+        let appAdapter = SpyInputAppAdapter()
+        appAdapter.frontmostResult = ["bundleId": .string("com.apple.TextEdit")]
         let inputAdapter = SpyInputAdapter()
         let dispatcher = BridgeDispatcher(
+            appAdapter: appAdapter,
             inputAdapter: inputAdapter,
             leaseResolver: { leaseId in
                 leaseId == "lease_input"
@@ -221,6 +323,7 @@ final class BridgeDispatcherInputTests: XCTestCase {
         XCTAssertEqual(object["id"] as? String, "req_hotkey")
         XCTAssertEqual(object["ok"] as? Bool, true)
         XCTAssertEqual((object["result"] as? [String: Any])?["pressed"] as? Bool, true)
+        XCTAssertEqual((object["result"] as? [String: Any])?["targetBundleIdentifier"] as? String, "com.apple.TextEdit")
         XCTAssertEqual(inputAdapter.hotkeys, [["command", "space"]])
     }
 
@@ -254,6 +357,28 @@ final class BridgeDispatcherInputTests: XCTestCase {
 private struct InputClick: Equatable {
     let x: Double
     let y: Double
+}
+
+private final class SpyInputAppAdapter: AppAdapting, @unchecked Sendable {
+    var frontmostResult: [String: JSONValue] = [:]
+    private(set) var frontmostCallCount = 0
+
+    func frontmost() -> [String: JSONValue] {
+        frontmostCallCount += 1
+        return frontmostResult
+    }
+
+    func listRunning() -> JSONValue {
+        .array([])
+    }
+
+    func open(bundleIdentifier: String) -> Bool {
+        false
+    }
+
+    func activate(bundleIdentifier: String) -> Bool {
+        false
+    }
 }
 
 private final class SpyInputAdapter: InputAdapting, @unchecked Sendable {
@@ -291,14 +416,17 @@ private func encodedInputObject(from response: BridgeResponse) throws -> [String
     return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
 }
 
-private func makeInputLease(allowedMethods: Set<String>) -> Lease {
+private func makeInputLease(
+    allowedMethods: Set<String>,
+    allowedApps: Set<String> = ["com.apple.TextEdit"]
+) -> Lease {
     Lease(
         id: "lease_input",
         mode: .normal,
         subject: "Input dispatch test",
         intent: "exercise input dispatcher behavior",
         allowedMethods: allowedMethods,
-        allowedApps: [],
+        allowedApps: allowedApps,
         allowedPathRoots: [],
         createdFromTranscript: "Test requested input dispatcher behavior.",
         expiresAt: Date(timeIntervalSince1970: 4_102_444_800),
