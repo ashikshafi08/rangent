@@ -2818,7 +2818,9 @@ git commit -m "feat(eve): add generic mac tool wrappers"
 **Files:**
 - Create: `packages/eve-agent/agent/hooks/audit.ts`
 - Create: `packages/eve-agent/evals/textedit-smoke.eval.ts`
+- Modify: `packages/eve-agent/tsconfig.json`
 - Modify: `README.md`
+- Optional: add focused tests in `packages/eve-agent/tests`
 
 - [ ] **Step 1: Add audit hook**
 
@@ -2859,11 +2861,15 @@ Append to `README.md`:
 ```markdown
 ## Local Smoke Path
 
+This pre-Task-15 path checks Eve/bridge startup and the observation side of the smoke prompt. Until generic lease plumbing exists, mutating steps are expected to stop at `authority_denied: mutation requires a lease` rather than reaching file verification.
+
 1. Start the bridge: `pnpm dev:mac`
 2. Start Eve: `pnpm dev:eve`
 3. Run the TextEdit smoke prompt from `packages/eve-agent/evals/textedit-smoke.eval.ts`
-4. Confirm the final answer cites `verify.fileExists`.
+4. Confirm startup and observation evidence, then hand off authority-denied mutation behavior to Task 15.
 ```
+
+Include `evals` in `packages/eve-agent/tsconfig.json` so the smoke eval artifact is typechecked, and add a focused test asserting `expectedEvidence` only names supported generic Mac bridge methods if useful.
 
 - [ ] **Step 3: Run checks and commit**
 
