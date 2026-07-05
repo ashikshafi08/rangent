@@ -98,15 +98,20 @@ final class AuthorityKernelTests: XCTestCase {
         }
     }
 
-    func testFileMethodsRequireLeaseTargetPathAndAllowedPathRoot() {
+    func testFileMethodsRequireLeaseTargetPathAndAllowedPathRoot() throws {
         let kernel = AuthorityKernel()
         let now = Date(timeIntervalSince1970: 100)
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        let outsideRoot = tempDirectory.appendingPathComponent("other-demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
 
         for method in fileMethods {
             let noLease = kernel.decide(
                 method: method,
                 lease: nil,
-                targetPath: "/tmp/rangent-demo/note.txt",
+                targetPath: allowedRoot.appendingPathComponent("note.txt").path,
                 now: now
             )
 
@@ -115,7 +120,7 @@ final class AuthorityKernelTests: XCTestCase {
 
             let lease = makeLease(
                 allowedMethods: [method],
-                allowedPathRoots: ["/tmp/rangent-demo"],
+                allowedPathRoots: [allowedRoot.path],
                 expiresAt: Date(timeIntervalSince1970: 200)
             )
             let missingTarget = kernel.decide(method: method, lease: lease, now: now)
@@ -126,7 +131,7 @@ final class AuthorityKernelTests: XCTestCase {
             let outsideScope = kernel.decide(
                 method: method,
                 lease: lease,
-                targetPath: "/tmp/other-demo/note.txt",
+                targetPath: outsideRoot.appendingPathComponent("note.txt").path,
                 now: now
             )
 
@@ -136,7 +141,7 @@ final class AuthorityKernelTests: XCTestCase {
             let insideScope = kernel.decide(
                 method: method,
                 lease: lease,
-                targetPath: "/tmp/rangent-demo/note.txt",
+                targetPath: allowedRoot.appendingPathComponent("note.txt").path,
                 now: now
             )
 
@@ -163,17 +168,23 @@ final class AuthorityKernelTests: XCTestCase {
         XCTAssertEqual(decision.reason, "file target is outside lease scope")
     }
 
-    func testFilePathScopeRequiresPathComponentBoundary() {
+    func testFilePathScopeRequiresPathComponentBoundary() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        let siblingRoot = tempDirectory.appendingPathComponent("rangent-demo-evil", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: siblingRoot, withIntermediateDirectories: true)
+
         let lease = makeLease(
             allowedMethods: ["files.read"],
-            allowedPathRoots: ["/tmp/rangent-demo"],
+            allowedPathRoots: [allowedRoot.path],
             expiresAt: Date(timeIntervalSince1970: 200)
         )
 
         let decision = AuthorityKernel().decide(
             method: "files.read",
             lease: lease,
-            targetPath: "/tmp/rangent-demo-evil/file.txt",
+            targetPath: siblingRoot.appendingPathComponent("file.txt").path,
             now: Date(timeIntervalSince1970: 100)
         )
 
@@ -181,10 +192,14 @@ final class AuthorityKernelTests: XCTestCase {
         XCTAssertEqual(decision.reason, "file target is outside lease scope")
     }
 
-    func testFilePathScopeAllowsRootItselfAndStandardizedChildPaths() {
+    func testFilePathScopeAllowsRootItselfAndStandardizedChildPaths() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+
         let lease = makeLease(
             allowedMethods: ["verify.fileExists"],
-            allowedPathRoots: ["/tmp/rangent-demo/."],
+            allowedPathRoots: ["\(allowedRoot.path)/."],
             expiresAt: Date(timeIntervalSince1970: 200)
         )
         let kernel = AuthorityKernel()
@@ -193,18 +208,149 @@ final class AuthorityKernelTests: XCTestCase {
         let rootItself = kernel.decide(
             method: "verify.fileExists",
             lease: lease,
-            targetPath: "/tmp/rangent-demo",
+            targetPath: allowedRoot.path,
             now: now
         )
         let childPath = kernel.decide(
             method: "verify.fileExists",
             lease: lease,
-            targetPath: "/tmp/rangent-demo/nested/../file.txt",
+            targetPath: "\(allowedRoot.path)/nested/../file.txt",
             now: now
         )
 
         XCTAssertTrue(rootItself.allowed)
         XCTAssertTrue(childPath.allowed)
+    }
+
+    func testFileMethodsDenyExistingSymlinkEscapeUnderAllowedRoot() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("allowed", isDirectory: true)
+        let outsideRoot = tempDirectory.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        try "secret".write(
+            to: outsideRoot.appendingPathComponent("secret.txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try FileManager.default.createSymbolicLink(
+            at: allowedRoot.appendingPathComponent("link", isDirectory: true),
+            withDestinationURL: outsideRoot
+        )
+
+        let lease = makeLease(
+            allowedMethods: Set(fileMethods),
+            allowedPathRoots: [allowedRoot.path],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in fileMethods {
+            let decision = AuthorityKernel().decide(
+                method: method,
+                lease: lease,
+                targetPath: allowedRoot.appendingPathComponent("link/secret.txt").path,
+                now: now
+            )
+
+            XCTAssertFalse(decision.allowed, method)
+            XCTAssertEqual(decision.reason, "file target is outside lease scope", method)
+        }
+    }
+
+    func testFilePathScopeDeniesSymlinkEscapeBeforeDotDotStandardization() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("allowed", isDirectory: true)
+        let outsideRoot = tempDirectory.appendingPathComponent("outside", isDirectory: true)
+        let symlinkTarget = outsideRoot.appendingPathComponent("child", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: symlinkTarget, withIntermediateDirectories: true)
+        try "secret".write(
+            to: outsideRoot.appendingPathComponent("secret.txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try FileManager.default.createSymbolicLink(
+            at: allowedRoot.appendingPathComponent("link", isDirectory: true),
+            withDestinationURL: symlinkTarget
+        )
+        let lease = makeLease(
+            allowedMethods: ["files.write"],
+            allowedPathRoots: [allowedRoot.path],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.write",
+            lease: lease,
+            targetPath: "\(allowedRoot.path)/link/../secret.txt",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "file target is outside lease scope")
+    }
+
+    func testFilePathScopeAllowsNewFileUnderExistingAllowedRoot() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("allowed", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        let lease = makeLease(
+            allowedMethods: ["files.write"],
+            allowedPathRoots: [allowedRoot.path],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.write",
+            lease: lease,
+            targetPath: allowedRoot.appendingPathComponent("new-directory/new-file.txt").path,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertTrue(decision.allowed)
+        XCTAssertEqual(decision.reason, "method is inside lease scope")
+    }
+
+    func testFilePathScopeDeniesRelativeTargetPath() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("allowed", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        let lease = makeLease(
+            allowedMethods: ["files.write"],
+            allowedPathRoots: [allowedRoot.path],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.write",
+            lease: lease,
+            targetPath: "new-file.txt",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "file target is outside lease scope")
+    }
+
+    func testFilePathScopeDeniesNonexistentAllowedRoot() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let missingRoot = tempDirectory.appendingPathComponent("missing", isDirectory: true)
+        let lease = makeLease(
+            allowedMethods: ["files.write"],
+            allowedPathRoots: [missingRoot.path],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "files.write",
+            lease: lease,
+            targetPath: missingRoot.appendingPathComponent("new-file.txt").path,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "file target is outside lease scope")
     }
 
     func testAppMutationMethodsRequireLeaseAndAllowedTargetApp() {
@@ -406,6 +552,18 @@ final class AuthorityKernelTests: XCTestCase {
             expiresAt: expiresAt,
             revoked: revoked
         )
+    }
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "RangentAuthorityKernelTests-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return directory
     }
 
     private var observationMethods: [String] {

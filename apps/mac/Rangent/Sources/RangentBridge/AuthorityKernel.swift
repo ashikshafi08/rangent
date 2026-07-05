@@ -201,25 +201,83 @@ public final class AuthorityKernel {
     }
 
     private func isPath(_ targetPath: String, inside allowedPathRoots: Set<String>) -> Bool {
-        let normalizedTarget = normalizedFilePath(targetPath)
+        guard let canonicalTarget = canonicalTargetFilePath(targetPath) else {
+            return false
+        }
 
         return allowedPathRoots.contains { root in
-            guard !root.isEmpty else {
+            guard let canonicalRoot = canonicalExistingFilePath(root) else {
                 return false
             }
 
-            let normalizedRoot = normalizedFilePath(root)
-            if normalizedTarget == normalizedRoot {
+            if canonicalTarget == canonicalRoot {
                 return true
             }
 
-            let rootPrefix = normalizedRoot.hasSuffix("/") ? normalizedRoot : "\(normalizedRoot)/"
-            return normalizedTarget.hasPrefix(rootPrefix)
+            let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : "\(canonicalRoot)/"
+            return canonicalTarget.hasPrefix(rootPrefix)
         }
     }
 
-    private func normalizedFilePath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+    private func canonicalExistingFilePath(_ path: String) -> String? {
+        guard let fileURL = absoluteFileURL(path),
+              FileManager.default.fileExists(atPath: fileURL.path)
+        else {
+            return nil
+        }
+
+        return fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private func canonicalTargetFilePath(_ path: String) -> String? {
+        guard let fileURL = absoluteFileURL(path) else {
+            return nil
+        }
+
+        var ancestorPath = fileURL.path
+        var missingComponents: [String] = []
+        let fileManager = FileManager.default
+
+        while true {
+            if fileManager.fileExists(atPath: ancestorPath) {
+                let ancestorURL = URL(fileURLWithPath: ancestorPath)
+                let resolvedAncestorURL = ancestorURL.resolvingSymlinksInPath().standardizedFileURL
+                return appendPathComponents(missingComponents, to: resolvedAncestorURL)
+                    .standardizedFileURL
+                    .path
+            }
+
+            if isSymbolicLink(atPath: ancestorPath) {
+                return nil
+            }
+
+            let parentPath = (ancestorPath as NSString).deletingLastPathComponent
+            if parentPath == ancestorPath {
+                return nil
+            }
+
+            missingComponents.insert((ancestorPath as NSString).lastPathComponent, at: 0)
+            ancestorPath = parentPath
+        }
+    }
+
+    private func absoluteFileURL(_ path: String) -> URL? {
+        guard !path.isEmpty, (path as NSString).isAbsolutePath else {
+            return nil
+        }
+
+        return URL(fileURLWithPath: path)
+    }
+
+    private func appendPathComponents(_ components: [String], to url: URL) -> URL {
+        let path = components.reduce(url.path) { partialPath, component in
+            (partialPath as NSString).appendingPathComponent(component)
+        }
+        return URL(fileURLWithPath: path)
+    }
+
+    private func isSymbolicLink(atPath path: String) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
     }
 
     private func requiresSudo(_ method: String) -> Bool {

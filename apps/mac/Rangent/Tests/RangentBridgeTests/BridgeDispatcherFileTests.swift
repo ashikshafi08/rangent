@@ -213,8 +213,11 @@ final class BridgeDispatcherFileTests: XCTestCase {
         XCTAssertTrue(fileAdapter.existsChecks.isEmpty)
     }
 
-    func testFileMethodsWithInScopePathCallAdapterAndReturnResults() {
-        let path = "/tmp/rangent-demo/file.txt"
+    func testFileMethodsWithInScopePathCallAdapterAndReturnResults() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        let path = allowedRoot.appendingPathComponent("file.txt").path
         let fileAdapter = SpyFileAdapter()
         fileAdapter.writeResult = false
         fileAdapter.readResults[path] = "hello from file"
@@ -225,7 +228,7 @@ final class BridgeDispatcherFileTests: XCTestCase {
                 leaseId == "lease_files"
                     ? makeFileLease(
                         allowedMethods: ["files.write", "files.read", "verify.fileExists"],
-                        allowedPathRoots: ["/tmp/rangent-demo"]
+                        allowedPathRoots: [allowedRoot.path]
                     )
                     : nil
             }
@@ -252,8 +255,11 @@ final class BridgeDispatcherFileTests: XCTestCase {
         XCTAssertEqual(fileAdapter.existsChecks, [path])
     }
 
-    func testAdapterThrownErrorReturnsRecoverableRedactedFileError() {
-        let path = "/tmp/rangent-demo/file.txt"
+    func testAdapterThrownErrorReturnsRecoverableRedactedFileError() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        let path = allowedRoot.appendingPathComponent("file.txt").path
         let fileAdapter = SpyFileAdapter()
         fileAdapter.readError = NSError(
             domain: "SpyFileAdapter",
@@ -264,7 +270,7 @@ final class BridgeDispatcherFileTests: XCTestCase {
             fileAdapter: fileAdapter,
             leaseResolver: { leaseId in
                 leaseId == "lease_files"
-                    ? makeFileLease(allowedMethods: ["files.read"], allowedPathRoots: ["/tmp/rangent-demo"])
+                    ? makeFileLease(allowedMethods: ["files.read"], allowedPathRoots: [allowedRoot.path])
                     : nil
             }
         )
@@ -288,6 +294,18 @@ final class BridgeDispatcherFileTests: XCTestCase {
         } else {
             XCTFail("Expected file_error response")
         }
+    }
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "RangentBridgeDispatcherFileTests-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return directory
     }
 
     private func fileRequests(
