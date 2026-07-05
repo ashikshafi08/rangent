@@ -2132,64 +2132,82 @@ git commit -m "feat(mac): add screen capture and accessibility inspection"
 **Files:**
 - Create: `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/InputAdapter.swift`
 - Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+- Add: `apps/mac/Rangent/Tests/RangentBridgeTests/BridgeDispatcherInputTests.swift`
 
-- [ ] **Step 1: Add input adapter**
+- [ ] **Step 1: Add input adapter and protocol**
 
-Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/InputAdapter.swift`:
+Create `apps/mac/Rangent/Sources/RangentBridge/ToolAdapters/InputAdapter.swift` with an internal `InputAdapting` protocol so dispatcher tests can inject a spy adapter without posting real OS input events:
 
 ```swift
 import CoreGraphics
 import Foundation
 
-public final class InputAdapter {
+protocol InputAdapting: AnyObject, Sendable {
+    func click(x: Double, y: Double) -> Bool
+    func type(text: String) -> Bool
+    func hotkey(keys: [String]) -> Bool
+}
+
+public final class InputAdapter: InputAdapting {
     public init() {}
 
     public func click(x: Double, y: Double) -> Bool {
-        let point = CGPoint(x: x, y: y)
-        let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left)
-        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
-        return down != nil && up != nil
+        // Create and post left mouse down/up CGEvents at CGPoint(x:y).
     }
 
     public func type(text: String) -> Bool {
-        for scalar in text.unicodeScalars {
-            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) else {
-                return false
-            }
-            var chars = [UniChar(scalar.value)]
-            chars.withUnsafeBufferPointer { buffer in
-                event.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: buffer.baseAddress)
-            }
-            event.post(tap: .cghidEventTap)
-        }
-        return true
+        // Create keyboard down/up CGEvents and set the UTF-16 unicode string.
+    }
+
+    public func hotkey(keys: [String]) -> Bool {
+        // Parse a bounded combination and post key down/up for the primary key with modifier flags.
     }
 }
 ```
 
+Supported hotkey names are intentionally explicit for v0: modifiers `command`/`cmd`, `shift`, `option`/`alt`, and `control`/`ctrl`, plus exactly one primary key from letters `a`-`z`, digits `0`-`9`, `space`, `return`/`enter`, `escape`/`esc`, `tab`, `delete`/`backspace`, arrow keys, `minus`, and `equal`. Combinations are bounded to 1...5 keys.
+
 - [ ] **Step 2: Dispatch input methods through authority**
 
-Update the dispatcher so `input.click` and `input.type` call `AuthorityKernel().decide(method:lease:now:)` before invoking `InputAdapter`.
+Update `BridgeDispatcher` with an injected `InputAdapting` dependency, defaulting to `InputAdapter()`, and route `input.click`, `input.type`, and `input.hotkey` through `AuthorityKernel().decide(method:lease:)` before invoking the adapter. Do not require an app target for input methods in this task.
 
 For `input.type`, require:
 
 ```swift
-guard case let .string(text) = request.params["text"], text.count <= 2000 else {
-    return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "text is required and must be at most 2000 characters", recoverable: true))
+guard case let .string(text) = request.params["text"], !text.isEmpty, text.count <= 2_000 else {
+    return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "text is required and must be 1...2000 characters", recoverable: true))
 }
 ```
 
 For `input.click`, require:
 
 ```swift
-guard case let .number(x) = request.params["x"], case let .number(y) = request.params["y"] else {
-    return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "x and y are required", recoverable: true))
+guard case let .number(x) = request.params["x"], case let .number(y) = request.params["y"], x.isFinite, y.isFinite else {
+    return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "x and y are required finite numbers", recoverable: true))
 }
 ```
 
-- [ ] **Step 3: Manual verification**
+For `input.hotkey`, require:
+
+```swift
+guard case let .array(values) = request.params["keys"], !values.isEmpty else {
+    return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "keys is required and must contain non-empty strings", recoverable: true))
+}
+```
+
+Each value must be a non-empty string. Missing or invalid params must return `invalid_params` before lease resolution or adapter calls. Missing leases and out-of-scope leases must return `authority_denied` before adapter calls.
+
+- [ ] **Step 3: Add dispatcher tests**
+
+Add `BridgeDispatcherInputTests.swift` proving:
+
+- invalid params do not resolve a lease or call the adapter
+- mutation without a lease returns `authority_denied`
+- out-of-scope leases return `authority_denied`
+- matching leases call the adapter
+- success responses encode as JSON-compatible objects with `clicked`, `typed`, or `pressed` boolean results
+
+- [ ] **Step 4: Manual verification**
 
 Run:
 
@@ -2201,12 +2219,13 @@ Manual expected behavior:
 
 - `input.type` types into the currently focused text field when a valid lease allows it.
 - `input.click` clicks the requested point when a valid lease allows it.
+- `input.hotkey` presses a supported modifier + primary-key combination when a valid lease allows it.
 - Mutation without a lease returns `mutation requires a lease`.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add apps/mac/Rangent
+git add apps/mac/Rangent docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md
 git commit -m "feat(mac): add guarded click type and hotkey primitives"
 ```
 
@@ -2447,6 +2466,7 @@ export const MAC_TOOL_METHODS = [
   "ax.inspect",
   "input.click",
   "input.type",
+  "input.hotkey",
   "files.read",
   "files.write",
   "verify.fileExists"
