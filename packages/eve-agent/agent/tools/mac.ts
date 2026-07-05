@@ -52,7 +52,11 @@ export function resolveMacCallLeaseId(leaseId?: string) {
 
 export default defineTool({
   description:
-    "Call one generic Rangent Mac bridge primitive with JSON params. Observe before mutation and verify after mutation. Param shapes: apps.open/apps.activate { bundleIdentifier }, input.click { x, y }, input.type { text }, input.hotkey { keys }, files.read/verify.fileExists { path }, files.write { path, text }.",
+    "Call one generic Rangent Mac bridge primitive with JSON params. Observe before mutation and verify after mutation. " +
+    "Perception: mac.observe {} returns permissions + frontmost app + on-screen windows + the frontmost window's accessibility element tree (roles, titles, values, and frame {x,y,width,height} click targets) in one call; ax.inspect {} returns just the accessibility view; windows.list {} returns on-screen windows. " +
+    "Recovery: mac.wait { ms } (1-3000) pauses so slow UI can settle; chain waits for longer. " +
+    "Actions: apps.open/apps.activate { bundleIdentifier }, input.click { x, y } (use element frame centers from mac.observe), input.type { text }, input.hotkey { keys }, files.read/verify.fileExists { path }, files.write { path, text }. " +
+    "Failed calls are recoverable signals: re-observe, adjust, and retry rather than giving up.",
   inputSchema: macInputSchema,
   async execute(input) {
     const method = parseMacToolMethod(input.method);

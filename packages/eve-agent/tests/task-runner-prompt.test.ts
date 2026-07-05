@@ -10,7 +10,8 @@ describe("buildTaskRunnerPrompt", () => {
     expect(prompt).toContain("choose a reasonable default");
     expect(prompt).toContain("Ask only");
     expect(prompt).toContain("Do not invent lease IDs");
-    expect(prompt).toContain("verify apps.frontmost or ax.inspect");
+    expect(prompt).toContain("verify mac.observe reports that target as frontmost");
+    expect(prompt).toContain("recoverable signal");
     expect(prompt).toContain("bridge evidence");
   });
 });

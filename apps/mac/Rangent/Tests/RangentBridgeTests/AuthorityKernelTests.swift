@@ -665,7 +665,9 @@ final class AuthorityKernelTests: XCTestCase {
             "apps.listRunning",
             "windows.list",
             "screen.capture",
-            "ax.inspect"
+            "ax.inspect",
+            "mac.wait",
+            "mac.observe"
         ]
     }
 

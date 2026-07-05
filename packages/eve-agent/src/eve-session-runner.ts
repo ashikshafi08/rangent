@@ -80,7 +80,10 @@ export function summarizeTaskResult(
     };
   }
 
-  if (macToolFailureCount > 0) {
+  // Failed mac calls are recoverable signals the agent is expected to handle
+  // (retry, re-route, or ask). Only an unrecovered failure — the session ending
+  // on a failed mac call — fails the run.
+  if (lastMacToolResultFailed(result.events)) {
     return {
       ok: false,
       status: "failed",
@@ -138,18 +141,38 @@ function countMacToolResults(events: readonly HandleMessageStreamEvent[]) {
 }
 
 function countFailedMacToolResults(events: readonly HandleMessageStreamEvent[]) {
-  return events.filter((event) => {
+  return events.filter(isFailedMacToolResult).length;
+}
+
+function lastMacToolResultFailed(events: readonly HandleMessageStreamEvent[]) {
+  let lastMacResult: HandleMessageStreamEvent | undefined;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
     if (event.type !== "action.result") {
-      return false;
+      continue;
     }
 
     const result = event.data.result;
-    return (
-      result.kind === "tool-result" &&
-      result.toolName === "mac" &&
-      (event.data.status !== "completed" || result.isError === true)
-    );
-  }).length;
+    if (result.kind === "tool-result" && result.toolName === "mac") {
+      lastMacResult = event;
+      break;
+    }
+  }
+
+  return lastMacResult !== undefined && isFailedMacToolResult(lastMacResult);
+}
+
+function isFailedMacToolResult(event: HandleMessageStreamEvent) {
+  if (event.type !== "action.result") {
+    return false;
+  }
+
+  const result = event.data.result;
+  return (
+    result.kind === "tool-result" &&
+    result.toolName === "mac" &&
+    (event.data.status !== "completed" || result.isError === true)
+  );
 }
 
 function findFailure(events: readonly HandleMessageStreamEvent[]) {

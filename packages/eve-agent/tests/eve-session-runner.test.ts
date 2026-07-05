@@ -58,7 +58,7 @@ describe("summarizeTaskResult", () => {
     });
   });
 
-  it("fails when any mac action result failed", () => {
+  it("fails when the session ends on an unrecovered mac failure", () => {
     const summary = summarizeTaskResult(
       result("waiting", [
         actionResult("failed", {
@@ -78,6 +78,41 @@ describe("summarizeTaskResult", () => {
       status: "failed",
       reason: "mac_tool_failed",
       macToolCallCount: 1,
+      macToolFailureCount: 1
+    });
+  });
+
+  it("succeeds when the agent recovers from a failed mac call", () => {
+    const summary = summarizeTaskResult(
+      result("completed", [
+        actionResult("failed", {
+          kind: "tool-result",
+          toolName: "mac",
+          callId: "call_1",
+          output: "app_not_frontmost: activation raced with user input",
+          isError: true
+        }),
+        actionResult("completed", {
+          kind: "tool-result",
+          toolName: "mac",
+          callId: "call_2",
+          output: { activated: true }
+        }),
+        actionResult("completed", {
+          kind: "tool-result",
+          toolName: "mac",
+          callId: "call_3",
+          output: { typed: true }
+        }),
+        { type: "session.completed" }
+      ]),
+      true
+    );
+
+    expect(summary).toMatchObject({
+      ok: true,
+      status: "completed",
+      macToolCallCount: 3,
       macToolFailureCount: 1
     });
   });

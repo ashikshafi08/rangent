@@ -12,10 +12,15 @@ protocol AppAdapting: AnyObject, Sendable {
 }
 
 public final class BridgeDispatcher: Sendable {
+    /// mac.wait is bounded per call so it always returns before client response timeouts;
+    /// the agent chains waits when it needs longer.
+    static let maxWaitMilliseconds = 3_000.0
+
     private let appAdapter: any AppAdapting
     private let inputAdapter: any InputAdapting
     private let fileAdapter: any FileAdapting
     private let leaseResolver: @Sendable (String) -> Lease?
+    private let waitSleeper: @Sendable (TimeInterval) -> Void
 
     public convenience init(
         leaseResolver: @escaping @Sendable (String) -> Lease? = makeEnvironmentDevLeaseResolver()
@@ -32,12 +37,14 @@ public final class BridgeDispatcher: Sendable {
         appAdapter: any AppAdapting = AppAdapter(),
         inputAdapter: any InputAdapting = InputAdapter(),
         fileAdapter: any FileAdapting = FileAdapter(),
-        leaseResolver: @escaping @Sendable (String) -> Lease? = { _ in nil }
+        leaseResolver: @escaping @Sendable (String) -> Lease? = { _ in nil },
+        waitSleeper: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.appAdapter = appAdapter
         self.inputAdapter = inputAdapter
         self.fileAdapter = fileAdapter
         self.leaseResolver = leaseResolver
+        self.waitSleeper = waitSleeper
     }
 
     public func handle(_ request: BridgeRequest) -> BridgeResponse {
@@ -61,6 +68,31 @@ public final class BridgeDispatcher: Sendable {
             return .success(id: request.id, result: .object(appAdapter.frontmost()))
         case "apps.listRunning":
             return .success(id: request.id, result: appAdapter.listRunning())
+        case "windows.list":
+            return .success(id: request.id, result: WindowAdapter().listWindows())
+        case "mac.wait":
+            guard let milliseconds = waitMilliseconds(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "ms is required and must be a number in 1...\(Int(Self.maxWaitMilliseconds))"
+                )
+            }
+
+            waitSleeper(milliseconds / 1_000)
+            return .success(id: request.id, result: .object([
+                "waitedMs": .number(milliseconds)
+            ]))
+        case "mac.observe":
+            let permissions = PermissionsAdapter().status()
+            return .success(id: request.id, result: .object([
+                "permissions": .object([
+                    "accessibilityTrusted": .bool(permissions.accessibilityTrusted),
+                    "screenRecordingGranted": .bool(permissions.screenRecordingGranted)
+                ]),
+                "frontmost": .object(appAdapter.frontmost()),
+                "windows": WindowAdapter().listWindows(),
+                "ax": AccessibilityAdapter().inspectFrontmost()
+            ]))
         case "apps.open":
             guard let bundleIdentifier = bundleIdentifier(from: request) else {
                 return missingBundleIdentifierResponse(id: request.id)
@@ -294,6 +326,18 @@ public final class BridgeDispatcher: Sendable {
         }
 
         return bundleIdentifier
+    }
+
+    private func waitMilliseconds(from request: BridgeRequest) -> Double? {
+        guard case let .number(milliseconds) = request.params["ms"],
+              milliseconds.isFinite,
+              milliseconds >= 1,
+              milliseconds <= Self.maxWaitMilliseconds
+        else {
+            return nil
+        }
+
+        return milliseconds
     }
 
     private func clickPoint(from request: BridgeRequest) -> (x: Double, y: Double)? {

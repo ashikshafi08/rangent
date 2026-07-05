@@ -84,6 +84,9 @@ describe("Rangent operational scripts", () => {
       encoding: "utf8",
       env: {
         ...process.env,
+        // Blank out any real key inherited from the developer's shell; the
+        // doctor script treats empty as unset and the test asserts "unset".
+        AI_GATEWAY_API_KEY: "",
         RANGENT_APP_PATH: "/tmp/RangentMissing.app",
         RANGENT_BRIDGE_SOCKET: "/tmp/rangent-missing.sock",
         RANGENT_ENV_FILE: "/tmp/rangent-missing.env",
