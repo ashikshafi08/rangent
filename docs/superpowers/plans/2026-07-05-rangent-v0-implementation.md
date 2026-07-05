@@ -1454,7 +1454,12 @@ public struct AuthorityDecision: Equatable {
 public final class AuthorityKernel {
     public init() {}
 
-    public func decide(method: String, lease: Lease?, now: Date = Date()) -> AuthorityDecision {
+    public func decide(
+        method: String,
+        lease: Lease?,
+        targetBundleIdentifier: String? = nil,
+        now: Date = Date()
+    ) -> AuthorityDecision {
         if isObservation(method) {
             return AuthorityDecision(allowed: true, reason: "observation methods are allowed")
         }
@@ -1475,6 +1480,16 @@ public final class AuthorityKernel {
             return AuthorityDecision(allowed: false, reason: "method is outside lease scope")
         }
 
+        if isAppMutation(method) {
+            guard let targetBundleIdentifier, !targetBundleIdentifier.isEmpty else {
+                return AuthorityDecision(allowed: false, reason: "app target is required")
+            }
+
+            if !lease.allowedApps.contains(targetBundleIdentifier) {
+                return AuthorityDecision(allowed: false, reason: "app target is outside lease scope")
+            }
+        }
+
         if requiresSudo(method) && lease.mode != .sudo {
             return AuthorityDecision(allowed: false, reason: "method requires sudo lease")
         }
@@ -1491,6 +1506,13 @@ public final class AuthorityKernel {
             "windows.list",
             "screen.capture",
             "ax.inspect"
+        ]).contains(method)
+    }
+
+    private func isAppMutation(_ method: String) -> Bool {
+        Set([
+            "apps.open",
+            "apps.activate"
         ]).contains(method)
     }
 
@@ -1609,6 +1631,56 @@ final class AuthorityKernelTests: XCTestCase {
         }
     }
 
+    func testAppMutationMethodsRequireLeaseAndAllowedTargetApp() {
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in appMutationMethods {
+            let denial = kernel.decide(
+                method: method,
+                lease: nil,
+                targetBundleIdentifier: "com.apple.TextEdit",
+                now: now
+            )
+
+            XCTAssertFalse(denial.allowed, method)
+            XCTAssertEqual(denial.reason, "mutation requires a lease", method)
+
+            let lease = makeLease(
+                allowedMethods: [method],
+                allowedApps: ["com.apple.TextEdit"],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+            let allowance = kernel.decide(
+                method: method,
+                lease: lease,
+                targetBundleIdentifier: "com.apple.TextEdit",
+                now: now
+            )
+
+            XCTAssertTrue(allowance.allowed, method)
+            XCTAssertEqual(allowance.reason, "method is inside lease scope", method)
+        }
+    }
+
+    func testDeniesAppMutationWhenAllowedAppsIsEmpty() {
+        let lease = makeLease(
+            allowedMethods: ["apps.open"],
+            allowedApps: [],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "apps.open",
+            lease: lease,
+            targetBundleIdentifier: "com.apple.TextEdit",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "app target is outside lease scope")
+    }
+
     func testSudoMethodsRequireSudoLease() {
         let kernel = AuthorityKernel()
         let now = Date(timeIntervalSince1970: 100)
@@ -1706,6 +1778,7 @@ final class AuthorityKernelTests: XCTestCase {
     private func makeLease(
         mode: LeaseMode = .normal,
         allowedMethods: Set<String>,
+        allowedApps: Set<String> = ["com.apple.TextEdit"],
         expiresAt: Date,
         revoked: Bool = false
     ) -> Lease {
@@ -1715,7 +1788,7 @@ final class AuthorityKernelTests: XCTestCase {
             subject: "TextEdit demo",
             intent: "type a demo note",
             allowedMethods: allowedMethods,
-            allowedApps: ["com.apple.TextEdit"],
+            allowedApps: allowedApps,
             allowedPathRoots: [],
             createdFromTranscript: "Open TextEdit and write a demo note.",
             expiresAt: expiresAt,
@@ -1737,14 +1810,19 @@ final class AuthorityKernelTests: XCTestCase {
 
     private var normalMutationMethods: [String] {
         [
-            "apps.open",
-            "apps.activate",
             "input.click",
             "input.type",
             "input.hotkey",
             "files.read",
             "files.write",
             "verify.fileExists"
+        ]
+    }
+
+    private var appMutationMethods: [String] {
+        [
+            "apps.open",
+            "apps.activate"
         ]
     }
 
@@ -1884,14 +1962,14 @@ public final class AppAdapter {
             return false
         }
 
-        return app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        return app.activate(options: [.activateAllWindows])
     }
 }
 ```
 
 - [ ] **Step 2: Dispatch app methods**
 
-Add these cases to `BridgeDispatcher`. `apps.frontmost` and `apps.listRunning` are observations. `apps.open` and `apps.activate` are mutations: resolve `request.leaseId` to a `Lease` before dispatch, let `resolveLease(id:)` return `nil` for missing or unknown lease IDs, and call `AuthorityKernel().decide(method:lease:now:)` before invoking `AppAdapter`.
+Add these cases to `BridgeDispatcher`. `apps.frontmost` and `apps.listRunning` are observations. `apps.open` and `apps.activate` are mutations: validate a non-empty `bundleIdentifier`, resolve `request.leaseId` to a `Lease`, let `resolveLease(id:)` return `nil` for missing or unknown lease IDs, and call `AuthorityKernel().decide(method:lease:targetBundleIdentifier:now:)` before invoking `AppAdapter`. Until there is a durable lease store, keep lease resolution injectable with a default resolver that returns `nil`. App mutations must be denied unless the requested bundle identifier is present in `lease.allowedApps`; an empty `allowedApps` set authorizes no app targets.
 
 ```swift
 case "apps.frontmost":
@@ -1899,26 +1977,26 @@ case "apps.frontmost":
 case "apps.listRunning":
     return .success(id: request.id, result: AppAdapter().listRunning())
 case "apps.open":
+    let bundleId = request.params["bundleIdentifier"]
+    guard case let .string(bundleIdentifier) = bundleId, !bundleIdentifier.isEmpty else {
+        return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))
+    }
     let openLease = resolveLease(id: request.leaseId)
-    let openDecision = AuthorityKernel().decide(method: "apps.open", lease: openLease)
+    let openDecision = AuthorityKernel().decide(method: "apps.open", lease: openLease, targetBundleIdentifier: bundleIdentifier)
     guard openDecision.allowed else {
         return .failure(id: request.id, error: BridgeError(code: "authority_denied", message: openDecision.reason, recoverable: true))
-    }
-    let bundleId = request.params["bundleIdentifier"]
-    guard case let .string(bundleIdentifier) = bundleId else {
-        return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))
     }
     let opened = AppAdapter().open(bundleIdentifier: bundleIdentifier)
     return .success(id: request.id, result: .object(["opened": .bool(opened)]))
 case "apps.activate":
+    let bundleId = request.params["bundleIdentifier"]
+    guard case let .string(bundleIdentifier) = bundleId, !bundleIdentifier.isEmpty else {
+        return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))
+    }
     let activateLease = resolveLease(id: request.leaseId)
-    let activateDecision = AuthorityKernel().decide(method: "apps.activate", lease: activateLease)
+    let activateDecision = AuthorityKernel().decide(method: "apps.activate", lease: activateLease, targetBundleIdentifier: bundleIdentifier)
     guard activateDecision.allowed else {
         return .failure(id: request.id, error: BridgeError(code: "authority_denied", message: activateDecision.reason, recoverable: true))
-    }
-    let bundleId = request.params["bundleIdentifier"]
-    guard case let .string(bundleIdentifier) = bundleId else {
-        return .failure(id: request.id, error: BridgeError(code: "invalid_params", message: "bundleIdentifier is required", recoverable: true))
     }
     let activated = AppAdapter().activate(bundleIdentifier: bundleIdentifier)
     return .success(id: request.id, result: .object(["activated": .bool(activated)]))
@@ -1928,7 +2006,7 @@ case "apps.activate":
 
 ```bash
 swift test --package-path apps/mac/Rangent
-git add apps/mac/Rangent
+git add apps/mac/Rangent docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md
 git commit -m "feat(mac): expose app and window facts"
 ```
 

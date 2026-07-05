@@ -98,6 +98,91 @@ final class AuthorityKernelTests: XCTestCase {
         }
     }
 
+    func testAppMutationMethodsRequireLeaseAndAllowedTargetApp() {
+        let kernel = AuthorityKernel()
+        let now = Date(timeIntervalSince1970: 100)
+
+        for method in appMutationMethods {
+            let denial = kernel.decide(
+                method: method,
+                lease: nil,
+                targetBundleIdentifier: "com.apple.TextEdit",
+                now: now
+            )
+
+            XCTAssertFalse(denial.allowed, method)
+            XCTAssertEqual(denial.reason, "mutation requires a lease", method)
+
+            let lease = makeLease(
+                allowedMethods: [method],
+                allowedApps: ["com.apple.TextEdit"],
+                expiresAt: Date(timeIntervalSince1970: 200)
+            )
+            let allowance = kernel.decide(
+                method: method,
+                lease: lease,
+                targetBundleIdentifier: "com.apple.TextEdit",
+                now: now
+            )
+
+            XCTAssertTrue(allowance.allowed, method)
+            XCTAssertEqual(allowance.reason, "method is inside lease scope", method)
+        }
+    }
+
+    func testDeniesAppMutationWhenTargetAppIsMissing() {
+        let lease = makeLease(
+            allowedMethods: ["apps.open"],
+            allowedApps: ["com.apple.TextEdit"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "apps.open",
+            lease: lease,
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "app target is required")
+    }
+
+    func testDeniesAppMutationWhenTargetAppIsOutsideLeaseScope() {
+        let lease = makeLease(
+            allowedMethods: ["apps.open"],
+            allowedApps: ["com.apple.TextEdit"],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "apps.open",
+            lease: lease,
+            targetBundleIdentifier: "com.apple.Notes",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "app target is outside lease scope")
+    }
+
+    func testDeniesAppMutationWhenAllowedAppsIsEmpty() {
+        let lease = makeLease(
+            allowedMethods: ["apps.open"],
+            allowedApps: [],
+            expiresAt: Date(timeIntervalSince1970: 200)
+        )
+
+        let decision = AuthorityKernel().decide(
+            method: "apps.open",
+            lease: lease,
+            targetBundleIdentifier: "com.apple.TextEdit",
+            now: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, "app target is outside lease scope")
+    }
+
     func testSudoMethodsRequireSudoLease() {
         let kernel = AuthorityKernel()
         let now = Date(timeIntervalSince1970: 100)
@@ -195,6 +280,7 @@ final class AuthorityKernelTests: XCTestCase {
     private func makeLease(
         mode: LeaseMode = .normal,
         allowedMethods: Set<String>,
+        allowedApps: Set<String> = ["com.apple.TextEdit"],
         expiresAt: Date,
         revoked: Bool = false
     ) -> Lease {
@@ -204,7 +290,7 @@ final class AuthorityKernelTests: XCTestCase {
             subject: "TextEdit demo",
             intent: "type a demo note",
             allowedMethods: allowedMethods,
-            allowedApps: ["com.apple.TextEdit"],
+            allowedApps: allowedApps,
             allowedPathRoots: [],
             createdFromTranscript: "Open TextEdit and write a demo note.",
             expiresAt: expiresAt,
@@ -226,14 +312,19 @@ final class AuthorityKernelTests: XCTestCase {
 
     private var normalMutationMethods: [String] {
         [
-            "apps.open",
-            "apps.activate",
             "input.click",
             "input.type",
             "input.hotkey",
             "files.read",
             "files.write",
             "verify.fileExists"
+        ]
+    }
+
+    private var appMutationMethods: [String] {
+        [
+            "apps.open",
+            "apps.activate"
         ]
     }
 

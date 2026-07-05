@@ -119,7 +119,12 @@ public struct AuthorityDecision: Equatable {
 public final class AuthorityKernel {
     public init() {}
 
-    public func decide(method: String, lease: Lease?, now: Date = Date()) -> AuthorityDecision {
+    public func decide(
+        method: String,
+        lease: Lease?,
+        targetBundleIdentifier: String? = nil,
+        now: Date = Date()
+    ) -> AuthorityDecision {
         if isObservation(method) {
             return AuthorityDecision(allowed: true, reason: "observation methods are allowed")
         }
@@ -140,6 +145,16 @@ public final class AuthorityKernel {
             return AuthorityDecision(allowed: false, reason: "method is outside lease scope")
         }
 
+        if isAppMutation(method) {
+            guard let targetBundleIdentifier, !targetBundleIdentifier.isEmpty else {
+                return AuthorityDecision(allowed: false, reason: "app target is required")
+            }
+
+            if !lease.allowedApps.contains(targetBundleIdentifier) {
+                return AuthorityDecision(allowed: false, reason: "app target is outside lease scope")
+            }
+        }
+
         if requiresSudo(method) && lease.mode != .sudo {
             return AuthorityDecision(allowed: false, reason: "method requires sudo lease")
         }
@@ -156,6 +171,13 @@ public final class AuthorityKernel {
             "windows.list",
             "screen.capture",
             "ax.inspect"
+        ]).contains(method)
+    }
+
+    private func isAppMutation(_ method: String) -> Bool {
+        Set([
+            "apps.open",
+            "apps.activate"
         ]).contains(method)
     }
 
