@@ -18,6 +18,7 @@
 - Create: `package.json` - root pnpm scripts.
 - Create: `pnpm-workspace.yaml` - workspace packages.
 - Create: `tsconfig.base.json` - shared TypeScript settings.
+- Create: `packages/protocol/src/json.ts` - JSON-only value schema.
 - Create: `packages/protocol/src/bridge.ts` - JSON-RPC request/response schemas.
 - Create: `packages/protocol/src/lease.ts` - lease and authority schemas.
 - Create: `packages/protocol/src/tool-result.ts` - result evidence schemas.
@@ -266,6 +267,7 @@ git commit -m "docs: record bridge-first architecture decisions"
 **Files:**
 - Create: `packages/protocol/package.json`
 - Create: `packages/protocol/tsconfig.json`
+- Create: `packages/protocol/src/json.ts`
 - Create: `packages/protocol/src/bridge.ts`
 - Create: `packages/protocol/src/lease.ts`
 - Create: `packages/protocol/src/tool-result.ts`
@@ -308,6 +310,137 @@ Create `packages/protocol/tsconfig.json`:
 
 - [ ] **Step 2: Add schemas**
 
+Create `packages/protocol/src/json.ts`:
+
+```ts
+import { z } from "zod";
+
+export type JsonObject = { [key: string]: JsonValue };
+
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | JsonObject;
+
+export function isJsonValue(value: unknown): value is JsonValue {
+  try {
+    return isJsonValueInCurrentPath(value, new WeakSet<object>());
+  } catch {
+    return false;
+  }
+}
+
+export function isJsonObject(value: unknown): value is JsonObject {
+  return isPlainObject(value) && isJsonValue(value);
+}
+
+export const JsonValueSchema: z.ZodType<JsonValue> = z.custom<JsonValue>(isJsonValue, {
+  message: "Expected JSON value"
+});
+
+export const JsonObjectSchema: z.ZodType<JsonObject> = z.custom<JsonObject>(isJsonObject, {
+  message: "Expected JSON object"
+});
+
+function isJsonValueInCurrentPath(value: unknown, seen: WeakSet<object>): value is JsonValue {
+  if (
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    value === null
+  ) {
+    return true;
+  }
+
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+
+  if (Array.isArray(value)) {
+    return isJsonArray(value, seen);
+  }
+
+  if (isPlainObject(value)) {
+    return isJsonPlainObject(value, seen);
+  }
+
+  return false;
+}
+
+function isJsonArray(value: unknown[], seen: WeakSet<object>): value is JsonValue[] {
+  if (seen.has(value)) {
+    return false;
+  }
+
+  if (hasEnumerableSymbolKeys(value) || hasExtraEnumerableArrayKeys(value)) {
+    return false;
+  }
+
+  seen.add(value);
+
+  for (let index = 0; index < value.length; index += 1) {
+    if (
+      !Object.prototype.hasOwnProperty.call(value, index) ||
+      !isJsonValueInCurrentPath(value[index], seen)
+    ) {
+      seen.delete(value);
+      return false;
+    }
+  }
+
+  seen.delete(value);
+  return true;
+}
+
+function isJsonPlainObject(value: object, seen: WeakSet<object>): value is JsonObject {
+  if (seen.has(value)) {
+    return false;
+  }
+
+  if (hasEnumerableSymbolKeys(value)) {
+    return false;
+  }
+
+  seen.add(value);
+
+  for (const key of Object.keys(value)) {
+    if (!isJsonValueInCurrentPath((value as Record<string, unknown>)[key], seen)) {
+      seen.delete(value);
+      return false;
+    }
+  }
+
+  seen.delete(value);
+  return true;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasEnumerableSymbolKeys(value: object) {
+  return Object.getOwnPropertySymbols(value).some((symbol) =>
+    Object.prototype.propertyIsEnumerable.call(value, symbol)
+  );
+}
+
+function hasExtraEnumerableArrayKeys(value: unknown[]) {
+  return Object.keys(value).some((key) =>
+    !Number.isInteger(Number(key)) ||
+    Number(key) < 0 ||
+    Number(key) >= value.length ||
+    String(Number(key)) !== key
+  );
+}
+```
+
 Create `packages/protocol/src/lease.ts`:
 
 ```ts
@@ -335,6 +468,7 @@ Create `packages/protocol/src/tool-result.ts`:
 
 ```ts
 import { z } from "zod";
+import { JsonObjectSchema } from "./json.js";
 
 export const ToolStatusSchema = z.enum(["executed", "denied", "failed", "needs_permission"]);
 
@@ -343,9 +477,9 @@ export const ToolResultSchema = z.object({
   leaseId: z.string().min(1),
   method: z.string().min(1),
   status: ToolStatusSchema,
-  before: z.record(z.unknown()).default({}),
-  action: z.record(z.unknown()).default({}),
-  after: z.record(z.unknown()).default({}),
+  before: JsonObjectSchema.default({}),
+  action: JsonObjectSchema.default({}),
+  after: JsonObjectSchema.default({}),
   confidence: z.number().min(0).max(1),
   error: z.object({
     code: z.string().min(1),
@@ -362,18 +496,19 @@ Create `packages/protocol/src/bridge.ts`:
 
 ```ts
 import { z } from "zod";
+import { JsonObjectSchema, JsonValueSchema } from "./json.js";
 
 export const BridgeRequestSchema = z.object({
   id: z.string().min(1),
   method: z.string().min(1),
   leaseId: z.string().min(1).optional(),
-  params: z.record(z.unknown()).default({})
+  params: JsonObjectSchema.default({})
 });
 
 export const BridgeSuccessSchema = z.object({
   id: z.string().min(1),
   ok: z.literal(true),
-  result: z.unknown()
+  result: JsonValueSchema
 });
 
 export const BridgeFailureSchema = z.object({
@@ -399,6 +534,7 @@ Create `packages/protocol/src/index.ts`:
 
 ```ts
 export * from "./bridge.js";
+export * from "./json.js";
 export * from "./lease.js";
 export * from "./tool-result.js";
 ```
@@ -409,7 +545,17 @@ Create `packages/protocol/tests/bridge.test.ts`:
 
 ```ts
 import { describe, expect, it } from "vitest";
-import { BridgeRequestSchema, BridgeResponseSchema, LeaseSchema } from "../src/index.js";
+import {
+  BridgeRequestSchema,
+  BridgeResponseSchema,
+  JsonValueSchema,
+  LeaseSchema,
+  ToolResultSchema
+} from "../src/index.js";
+
+class JsonLikeClass {
+  value = "not a plain object";
+}
 
 describe("bridge protocol", () => {
   it("parses a frontmost-app request", () => {
@@ -436,6 +582,169 @@ describe("bridge protocol", () => {
     expect(response.ok).toBe(false);
   });
 
+  it("accepts nested JSON values in request params and response result", () => {
+    const nestedJson = {
+      text: "hello",
+      count: 2,
+      enabled: true,
+      nothing: null,
+      list: ["one", 2, false, null, { nested: "value" }],
+      object: {
+        child: {
+          ids: [1, 2, 3]
+        }
+      }
+    };
+
+    const request = BridgeRequestSchema.parse({
+      id: "req_json",
+      method: "demo.json",
+      params: nestedJson
+    });
+    const response = BridgeResponseSchema.parse({
+      id: "req_json",
+      ok: true,
+      result: nestedJson
+    });
+
+    expect(request.params).toEqual(nestedJson);
+    expect(response).toEqual({
+      id: "req_json",
+      ok: true,
+      result: nestedJson
+    });
+  });
+
+  it("rejects non-JSON values in request params and response results", () => {
+    const invalidValues = [undefined, () => "not JSON", Infinity, -Infinity, NaN];
+
+    for (const value of invalidValues) {
+      expect(
+        BridgeRequestSchema.safeParse({
+          id: "req_non_json",
+          method: "demo.non_json",
+          params: { value }
+        }).success
+      ).toBe(false);
+      expect(
+        BridgeResponseSchema.safeParse({
+          id: "req_non_json",
+          ok: true,
+          result: value
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it("requires success responses to include a JSON result", () => {
+    expect(
+      BridgeResponseSchema.safeParse({
+        id: "req_missing_result",
+        ok: true
+      }).success
+    ).toBe(false);
+  });
+
+  it("rejects non-plain objects at the JSON boundary", () => {
+    const symbolKey = Symbol("symbolKey");
+    const objectWithEnumerableSymbol = {
+      visible: true,
+      [symbolKey]: "not JSON"
+    };
+
+    const invalidValues = [
+      /not-json/,
+      new JsonLikeClass(),
+      objectWithEnumerableSymbol,
+      new Date("2026-07-05T15:00:00.000Z"),
+      new Map([["key", "value"]]),
+      new Set(["value"])
+    ];
+
+    for (const value of invalidValues) {
+      expect(JsonValueSchema.safeParse(value).success).toBe(false);
+      expect(
+        BridgeRequestSchema.safeParse({
+          id: "req_object",
+          method: "demo.object",
+          params: { value }
+        }).success
+      ).toBe(false);
+      expect(
+        BridgeResponseSchema.safeParse({
+          id: "req_object",
+          ok: true,
+          result: value
+        }).success
+      ).toBe(false);
+    }
+
+    expect(
+      BridgeRequestSchema.safeParse({
+        id: "req_object_params",
+        method: "demo.object",
+        params: new JsonLikeClass()
+      }).success
+    ).toBe(false);
+    expect(
+      ToolResultSchema.safeParse({
+        requestId: "req_1",
+        leaseId: "lease_1",
+        method: "input.type",
+        status: "executed",
+        before: new JsonLikeClass(),
+        action: {},
+        after: {},
+        confidence: 1,
+        error: null,
+        auditEventHash: "hash_1"
+      }).success
+    ).toBe(false);
+  });
+
+  it("rejects circular JSON candidates without throwing", () => {
+    const circularObject: Record<string, unknown> = {};
+    circularObject.self = circularObject;
+    const circularArray: unknown[] = [];
+    circularArray.push(circularArray);
+
+    for (const value of [circularObject, circularArray]) {
+      expect(() => JsonValueSchema.safeParse(value)).not.toThrow();
+      expect(JsonValueSchema.safeParse(value).success).toBe(false);
+      expect(() =>
+        BridgeRequestSchema.safeParse({
+          id: "req_circular",
+          method: "demo.circular",
+          params: { value }
+        })
+      ).not.toThrow();
+      expect(
+        BridgeRequestSchema.safeParse({
+          id: "req_circular",
+          method: "demo.circular",
+          params: { value }
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it("rejects non-JSON values in tool result evidence", () => {
+    expect(
+      ToolResultSchema.safeParse({
+        requestId: "req_1",
+        leaseId: "lease_1",
+        method: "input.type",
+        status: "executed",
+        before: { focused: "TextEdit" },
+        action: { typed: undefined },
+        after: { focused: "TextEdit" },
+        confidence: 1,
+        error: null,
+        auditEventHash: "hash_1"
+      }).success
+    ).toBe(false);
+  });
+
   it("requires lease intent and expiry", () => {
     const lease = LeaseSchema.parse({
       id: "lease_1",
@@ -448,6 +757,29 @@ describe("bridge protocol", () => {
     });
 
     expect(lease.revoked).toBe(false);
+  });
+
+  it("rejects leases missing intent or expiry", () => {
+    const validLease = {
+      id: "lease_1",
+      mode: "normal",
+      subject: "TextEdit demo",
+      intent: "write a demo note",
+      allowedMethods: ["apps.open", "input.type"],
+      createdFromTranscript: "Open TextEdit and write a demo note.",
+      expiresAt: "2026-07-05T15:00:00.000Z"
+    };
+    const { intent: _intent, ...withoutIntent } = validLease;
+    const { expiresAt: _expiresAt, ...withoutExpiresAt } = validLease;
+
+    expect(LeaseSchema.safeParse(withoutIntent).success).toBe(false);
+    expect(LeaseSchema.safeParse(withoutExpiresAt).success).toBe(false);
+    expect(
+      LeaseSchema.safeParse({
+        ...validLease,
+        expiresAt: "not a date"
+      }).success
+    ).toBe(false);
   });
 });
 ```
