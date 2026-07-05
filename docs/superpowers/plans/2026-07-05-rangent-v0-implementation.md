@@ -1065,7 +1065,7 @@ public enum BridgeDispatchError: Error, Equatable {
     case unknownMethod(String)
 }
 
-public final class BridgeDispatcher {
+public final class BridgeDispatcher: Sendable {
     public init() {}
 
     public func handle(_ request: BridgeRequest) -> BridgeResponse {
@@ -1112,12 +1112,11 @@ public final class BridgeServer {
     }
 
     deinit {
-        if socketFd >= 0 {
-            close(socketFd)
-        }
+        closeServerSocket()
     }
 
     public func start() throws {
+        Self.ignoreSigPipe()
         try? FileManager.default.removeItem(atPath: socketPath)
 
         socketFd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -1131,6 +1130,7 @@ public final class BridgeServer {
         let pathBytes = Array(socketPath.utf8)
         let pathCapacity = MemoryLayout.size(ofValue: address.sun_path) / MemoryLayout<CChar>.stride
         guard pathBytes.count < pathCapacity else {
+            closeServerSocket()
             throw BridgeServerError.pathTooLong(socketPath)
         }
 
@@ -1150,31 +1150,49 @@ public final class BridgeServer {
         }
 
         guard bindResult == 0 else {
+            closeServerSocket()
             throw BridgeServerError.bindFailed(errno)
         }
 
         guard listen(socketFd, 16) == 0 else {
+            closeServerSocket()
             throw BridgeServerError.listenFailed(errno)
         }
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.acceptLoop()
+        let serverFd = socketFd
+        let dispatcher = dispatcher
+        DispatchQueue.global(qos: .userInitiated).async {
+            Self.acceptLoop(socketFd: serverFd, dispatcher: dispatcher)
         }
     }
 
-    private func acceptLoop() {
-        while socketFd >= 0 {
+    private func closeServerSocket() {
+        if socketFd >= 0 {
+            close(socketFd)
+            socketFd = -1
+        }
+    }
+
+    private static func ignoreSigPipe() {
+        signal(SIGPIPE, SIG_IGN)
+    }
+
+    private static func acceptLoop(socketFd: Int32, dispatcher: BridgeDispatcher) {
+        while true {
             let clientFd = accept(socketFd, nil, nil)
             if clientFd >= 0 {
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    self?.handle(clientFd: clientFd)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    handle(clientFd: clientFd, dispatcher: dispatcher)
                 }
+            } else {
+                break
             }
         }
     }
 
-    private func handle(clientFd: Int32) {
+    private static func handle(clientFd: Int32, dispatcher: BridgeDispatcher) {
         defer { close(clientFd) }
+        disableSigPipe(clientFd: clientFd)
 
         guard let requestData = readLineData(clientFd: clientFd) else {
             writeResponse(.failure(id: "unknown", error: BridgeError(
@@ -1197,7 +1215,7 @@ public final class BridgeServer {
         }
     }
 
-    private func readLineData(clientFd: Int32) -> Data? {
+    private static func readLineData(clientFd: Int32) -> Data? {
         var data = Data()
         var byte: UInt8 = 0
 
@@ -1215,7 +1233,18 @@ public final class BridgeServer {
         return data.isEmpty ? nil : data
     }
 
-    private func writeResponse(_ response: BridgeResponse, clientFd: Int32) {
+    private static func disableSigPipe(clientFd: Int32) {
+        var value: Int32 = 1
+        _ = setsockopt(
+            clientFd,
+            SOL_SOCKET,
+            SO_NOSIGPIPE,
+            &value,
+            socklen_t(MemoryLayout.size(ofValue: value))
+        )
+    }
+
+    private static func writeResponse(_ response: BridgeResponse, clientFd: Int32) {
         guard var data = try? JSONEncoder().encode(response) else {
             return
         }
@@ -1225,7 +1254,26 @@ public final class BridgeServer {
             guard let baseAddress = buffer.baseAddress else {
                 return
             }
-            _ = Darwin.write(clientFd, baseAddress, data.count)
+
+            var bytesWritten = 0
+            while bytesWritten < data.count {
+                let result = Darwin.send(
+                    clientFd,
+                    baseAddress.advanced(by: bytesWritten),
+                    data.count - bytesWritten,
+                    MSG_NOSIGNAL
+                )
+
+                if result > 0 {
+                    bytesWritten += result
+                } else if result == -1 && errno == EINTR {
+                    continue
+                } else if result == -1 && (errno == EPIPE || errno == ECONNRESET) {
+                    return
+                } else {
+                    return
+                }
+            }
         }
     }
 }

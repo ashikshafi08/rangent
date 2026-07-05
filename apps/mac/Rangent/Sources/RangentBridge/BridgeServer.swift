@@ -1,13 +1,186 @@
+import Darwin
 import Foundation
+
+public enum BridgeServerError: Error, Equatable {
+    case socketFailed(Int32)
+    case bindFailed(Int32)
+    case listenFailed(Int32)
+    case pathTooLong(String)
+}
 
 public final class BridgeServer {
     private let socketPath: String
+    private let dispatcher: BridgeDispatcher
+    private var socketFd: Int32 = -1
 
-    public init(socketPath: String) {
+    public init(socketPath: String, dispatcher: BridgeDispatcher = BridgeDispatcher()) {
         self.socketPath = socketPath
+        self.dispatcher = dispatcher
+    }
+
+    deinit {
+        closeServerSocket()
     }
 
     public func start() throws {
-        print("Rangent bridge configured at \(socketPath)")
+        Self.ignoreSigPipe()
+        try? FileManager.default.removeItem(atPath: socketPath)
+
+        socketFd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard socketFd >= 0 else {
+            throw BridgeServerError.socketFailed(errno)
+        }
+
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+
+        let pathBytes = Array(socketPath.utf8)
+        let pathCapacity = MemoryLayout.size(ofValue: address.sun_path) / MemoryLayout<CChar>.stride
+        guard pathBytes.count < pathCapacity else {
+            closeServerSocket()
+            throw BridgeServerError.pathTooLong(socketPath)
+        }
+
+        withUnsafeMutablePointer(to: &address.sun_path) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: pathCapacity) { buffer in
+                for index in 0..<pathBytes.count {
+                    buffer[index] = CChar(bitPattern: pathBytes[index])
+                }
+                buffer[pathBytes.count] = 0
+            }
+        }
+
+        let bindResult = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                Darwin.bind(socketFd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+
+        guard bindResult == 0 else {
+            closeServerSocket()
+            throw BridgeServerError.bindFailed(errno)
+        }
+
+        guard listen(socketFd, 16) == 0 else {
+            closeServerSocket()
+            throw BridgeServerError.listenFailed(errno)
+        }
+
+        let serverFd = socketFd
+        let dispatcher = dispatcher
+        DispatchQueue.global(qos: .userInitiated).async {
+            Self.acceptLoop(socketFd: serverFd, dispatcher: dispatcher)
+        }
+    }
+
+    private func closeServerSocket() {
+        if socketFd >= 0 {
+            close(socketFd)
+            socketFd = -1
+        }
+    }
+
+    private static func ignoreSigPipe() {
+        signal(SIGPIPE, SIG_IGN)
+    }
+
+    private static func acceptLoop(socketFd: Int32, dispatcher: BridgeDispatcher) {
+        while true {
+            let clientFd = accept(socketFd, nil, nil)
+            if clientFd >= 0 {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    handle(clientFd: clientFd, dispatcher: dispatcher)
+                }
+            } else {
+                break
+            }
+        }
+    }
+
+    private static func handle(clientFd: Int32, dispatcher: BridgeDispatcher) {
+        defer { close(clientFd) }
+        disableSigPipe(clientFd: clientFd)
+
+        guard let requestData = readLineData(clientFd: clientFd) else {
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "empty_request",
+                message: "No JSON request line was received",
+                recoverable: true
+            )), clientFd: clientFd)
+            return
+        }
+
+        do {
+            let request = try JSONDecoder().decode(BridgeRequest.self, from: requestData)
+            writeResponse(dispatcher.handle(request), clientFd: clientFd)
+        } catch {
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "invalid_json",
+                message: "Request was not valid bridge JSON",
+                recoverable: true
+            )), clientFd: clientFd)
+        }
+    }
+
+    private static func readLineData(clientFd: Int32) -> Data? {
+        var data = Data()
+        var byte: UInt8 = 0
+
+        while true {
+            let count = Darwin.read(clientFd, &byte, 1)
+            if count <= 0 {
+                break
+            }
+            if byte == 10 {
+                break
+            }
+            data.append(byte)
+        }
+
+        return data.isEmpty ? nil : data
+    }
+
+    private static func disableSigPipe(clientFd: Int32) {
+        var value: Int32 = 1
+        _ = setsockopt(
+            clientFd,
+            SOL_SOCKET,
+            SO_NOSIGPIPE,
+            &value,
+            socklen_t(MemoryLayout.size(ofValue: value))
+        )
+    }
+
+    private static func writeResponse(_ response: BridgeResponse, clientFd: Int32) {
+        guard var data = try? JSONEncoder().encode(response) else {
+            return
+        }
+
+        data.append(10)
+        data.withUnsafeBytes { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                return
+            }
+
+            var bytesWritten = 0
+            while bytesWritten < data.count {
+                let result = Darwin.send(
+                    clientFd,
+                    baseAddress.advanced(by: bytesWritten),
+                    data.count - bytesWritten,
+                    MSG_NOSIGNAL
+                )
+
+                if result > 0 {
+                    bytesWritten += result
+                } else if result == -1 && errno == EINTR {
+                    continue
+                } else if result == -1 && (errno == EPIPE || errno == ECONNRESET) {
+                    return
+                } else {
+                    return
+                }
+            }
+        }
     }
 }

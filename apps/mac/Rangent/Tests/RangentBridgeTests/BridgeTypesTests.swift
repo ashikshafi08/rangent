@@ -23,3 +23,30 @@ final class BridgeTypesTests: XCTestCase {
         XCTAssertEqual((object["result"] as? [String: Any])?["status"] as? String, "ok")
     }
 }
+
+final class BridgeDispatcherTests: XCTestCase {
+    func testHealthDispatch() {
+        let dispatcher = BridgeDispatcher()
+        let request = BridgeRequest(id: "req_1", method: "bridge.health", leaseId: nil, params: [:])
+
+        let response = dispatcher.handle(request)
+
+        XCTAssertEqual(response, .success(id: "req_1", result: .object([
+            "status": .string("ok"),
+            "version": .string("0.1.0")
+        ])))
+    }
+
+    func testUnknownMethod() {
+        let dispatcher = BridgeDispatcher()
+        let request = BridgeRequest(id: "req_2", method: "demo.nope", leaseId: nil, params: [:])
+
+        let response = dispatcher.handle(request)
+
+        XCTAssertEqual(response, .failure(id: "req_2", error: BridgeError(
+            code: "unknown_method",
+            message: "Unknown bridge method: demo.nope",
+            recoverable: false
+        )))
+    }
+}
