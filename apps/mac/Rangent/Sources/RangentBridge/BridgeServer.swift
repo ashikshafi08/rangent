@@ -143,6 +143,13 @@ public final class BridgeServer {
                 recoverable: true
             )), clientFd: clientFd)
             return
+        case .incomplete:
+            writeResponse(.failure(id: "unknown", error: BridgeError(
+                code: "incomplete_request",
+                message: "Request stream closed before a newline-delimited JSON frame was received",
+                recoverable: true
+            )), clientFd: clientFd)
+            return
         case .tooLarge:
             writeResponse(.failure(id: "unknown", error: BridgeError(
                 code: "request_too_large",
@@ -168,6 +175,7 @@ public final class BridgeServer {
         case data(Data)
         case empty
         case timedOut
+        case incomplete
         case tooLarge
     }
 
@@ -178,7 +186,7 @@ public final class BridgeServer {
         while true {
             let count = Darwin.read(clientFd, &byte, 1)
             if count == 0 {
-                break
+                return data.isEmpty ? .empty : .incomplete
             }
             if count < 0 {
                 if errno == EINTR {
@@ -187,18 +195,16 @@ public final class BridgeServer {
                 if errno == EAGAIN || errno == EWOULDBLOCK {
                     return .timedOut
                 }
-                break
+                return data.isEmpty ? .empty : .incomplete
             }
             if byte == 10 {
-                break
+                return data.isEmpty ? .empty : .data(data)
             }
             if data.count == maxRequestLineBytes {
                 return .tooLarge
             }
             data.append(byte)
         }
-
-        return data.isEmpty ? .empty : .data(data)
     }
 
     private static func configureReceiveTimeout(clientFd: Int32, timeout: TimeInterval) -> Bool {

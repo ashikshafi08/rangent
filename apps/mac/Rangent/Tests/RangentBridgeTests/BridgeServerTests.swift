@@ -69,6 +69,36 @@ final class BridgeServerTests: XCTestCase {
         }
     }
 
+    func testRequestWithoutNewlineFailsInsteadOfDispatchingOnEOF() throws {
+        let socketURL = try makeTemporarySocketURL()
+        defer { removeTemporarySocketURL(socketURL) }
+
+        let server = BridgeServer(socketPath: socketURL.path)
+        try server.start()
+
+        let clientFd = try connectUnixSocket(to: socketURL.path)
+        defer { Darwin.close(clientFd) }
+
+        try withExtendedLifetime(server) {
+            let request = #"{"id":"req_without_newline","method":"bridge.health","params":{}}"#
+            try sendAll(Data(request.utf8), to: clientFd)
+            XCTAssertEqual(Darwin.shutdown(clientFd, SHUT_WR), 0)
+
+            let responseData = try XCTUnwrap(try readLine(from: clientFd, timeoutMilliseconds: 1_000))
+            let response = try JSONDecoder().decode(BridgeResponse.self, from: responseData)
+
+            guard case let .failure(id, error) = response else {
+                XCTFail("Expected EOF before newline to fail")
+                return
+            }
+
+            XCTAssertEqual(id, "unknown")
+            XCTAssertEqual(error.code, "incomplete_request")
+            XCTAssertEqual(error.message, "Request stream closed before a newline-delimited JSON frame was received")
+            XCTAssertTrue(error.recoverable)
+        }
+    }
+
     func testInvalidReadTimeoutFailsClosed() throws {
         let socketURL = try makeTemporarySocketURL()
         defer { removeTemporarySocketURL(socketURL) }
