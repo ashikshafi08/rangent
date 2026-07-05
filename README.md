@@ -12,9 +12,21 @@ The first demo opens TextEdit, types bounded text, writes or saves a file in an 
 
 ## Local Smoke Path
 
-This pre-Task-15 path checks Eve/bridge startup and the observation side of the smoke prompt. Until generic lease plumbing exists, mutating steps are expected to stop at `authority_denied: mutation requires a lease` rather than reaching file verification.
+This path starts Eve and the bridge with one scoped development lease for the TextEdit smoke. The bridge resolves the lease from `RANGENT_DEV_LEASE_*` variables, Eve uses `RANGENT_DEFAULT_LEASE_ID` when a call omits `leaseId`, and the authority kernel still enforces method, app, and path scope.
 
-1. Start the bridge: `pnpm dev:mac`
-2. Start Eve: `pnpm dev:eve`
-3. Run the TextEdit smoke prompt from `packages/eve-agent/evals/textedit-smoke.eval.ts`
-4. Confirm startup and observation evidence, then hand off authority-denied mutation behavior to Task 15.
+```bash
+mkdir -p "$HOME/RangentDemo"
+export RANGENT_DEFAULT_LEASE_ID=dev-smoke
+export RANGENT_DEV_LEASE_ID=dev-smoke
+export RANGENT_DEV_LEASE_ALLOWED_METHODS=apps.open,apps.activate,input.type,files.write,verify.fileExists
+export RANGENT_DEV_LEASE_ALLOWED_APPS=com.apple.TextEdit
+export RANGENT_DEV_LEASE_ALLOWED_PATH_ROOTS="$HOME/RangentDemo"
+```
+
+`RANGENT_DEV_LEASE_TTL_SECONDS` is optional; absent, invalid, zero, or negative values use the 3600-second default.
+
+1. Export the smoke environment in the shells used for the bridge and Eve.
+2. Start the bridge: `pnpm dev:mac`
+3. Start Eve: `pnpm dev:eve`
+4. Run the TextEdit smoke prompt from `packages/eve-agent/evals/textedit-smoke.eval.ts`
+5. Confirm startup, mutation, and file-verification evidence remain inside the scoped lease.

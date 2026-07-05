@@ -17,7 +17,9 @@ public final class BridgeDispatcher: Sendable {
     private let fileAdapter: any FileAdapting
     private let leaseResolver: @Sendable (String) -> Lease?
 
-    public convenience init(leaseResolver: @escaping @Sendable (String) -> Lease? = { _ in nil }) {
+    public convenience init(
+        leaseResolver: @escaping @Sendable (String) -> Lease? = makeEnvironmentDevLeaseResolver()
+    ) {
         self.init(
             appAdapter: AppAdapter(),
             inputAdapter: InputAdapter(),

@@ -34,9 +34,20 @@ export async function callMac(
   return bridge.request({
     id: crypto.randomUUID(),
     method,
-    leaseId,
+    leaseId: resolveMacCallLeaseId(leaseId),
     params
   });
+}
+
+export function resolveMacCallLeaseId(leaseId?: string) {
+  if (leaseId !== undefined) {
+    return leaseId;
+  }
+
+  const defaultLeaseId = process.env.RANGENT_DEFAULT_LEASE_ID;
+  return defaultLeaseId === undefined || defaultLeaseId.length === 0
+    ? undefined
+    : defaultLeaseId;
 }
 
 export default defineTool({

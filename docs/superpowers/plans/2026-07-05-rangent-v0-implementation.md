@@ -2861,12 +2861,24 @@ Append to `README.md`:
 ```markdown
 ## Local Smoke Path
 
-This pre-Task-15 path checks Eve/bridge startup and the observation side of the smoke prompt. Until generic lease plumbing exists, mutating steps are expected to stop at `authority_denied: mutation requires a lease` rather than reaching file verification.
+This path starts Eve and the bridge with one scoped development lease for the TextEdit smoke. The bridge resolves the lease from `RANGENT_DEV_LEASE_*` variables, Eve uses `RANGENT_DEFAULT_LEASE_ID` when a call omits `leaseId`, and the authority kernel still enforces method, app, and path scope.
 
-1. Start the bridge: `pnpm dev:mac`
-2. Start Eve: `pnpm dev:eve`
-3. Run the TextEdit smoke prompt from `packages/eve-agent/evals/textedit-smoke.eval.ts`
-4. Confirm startup and observation evidence, then hand off authority-denied mutation behavior to Task 15.
+~~~bash
+mkdir -p "$HOME/RangentDemo"
+export RANGENT_DEFAULT_LEASE_ID=dev-smoke
+export RANGENT_DEV_LEASE_ID=dev-smoke
+export RANGENT_DEV_LEASE_ALLOWED_METHODS=apps.open,apps.activate,input.type,files.write,verify.fileExists
+export RANGENT_DEV_LEASE_ALLOWED_APPS=com.apple.TextEdit
+export RANGENT_DEV_LEASE_ALLOWED_PATH_ROOTS="$HOME/RangentDemo"
+~~~
+
+`RANGENT_DEV_LEASE_TTL_SECONDS` is optional; absent, invalid, zero, or negative values use the 3600-second default.
+
+1. Export the smoke environment in the shells used for the bridge and Eve.
+2. Start the bridge: `pnpm dev:mac`
+3. Start Eve: `pnpm dev:eve`
+4. Run the TextEdit smoke prompt from `packages/eve-agent/evals/textedit-smoke.eval.ts`
+5. Confirm startup, mutation, and file-verification evidence remain inside the scoped lease.
 ```
 
 Include `evals` in `packages/eve-agent/tsconfig.json` so the smoke eval artifact is typechecked, and add a focused test asserting `expectedEvidence` only names supported generic Mac bridge methods if useful.
@@ -2879,6 +2891,55 @@ pnpm typecheck
 swift test --package-path apps/mac/Rangent
 git add README.md packages/eve-agent
 git commit -m "test: add textedit bridge smoke eval"
+```
+
+### Task 15A: Add Generic Development Lease Plumbing
+
+**Commit:** `feat(authority): add environment dev lease resolver`
+
+**Files:**
+- Create: `apps/mac/Rangent/Sources/RangentBridge/EnvironmentDevLeaseResolver.swift`
+- Add tests under `apps/mac/Rangent/Tests/RangentBridgeTests`
+- Modify: `apps/mac/Rangent/Sources/RangentBridge/BridgeDispatcher.swift`
+- Modify: `packages/eve-agent/agent/tools/mac.ts`
+- Update: `README.md`
+- Update: `docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md`
+
+- [ ] **Step 1: Resolve a scoped dev lease from environment**
+
+Add a generic environment-backed resolver for local development smoke checks. It must only return a normal `Lease` when `request.leaseId` matches `RANGENT_DEV_LEASE_ID`; it must not introduce a bridge method, wildcard lease semantics, or any workflow-specific tool. `AuthorityKernel` remains the enforcement point for allowed methods, apps, and path roots.
+
+Use:
+
+```bash
+export RANGENT_DEV_LEASE_ID=dev-smoke
+export RANGENT_DEV_LEASE_ALLOWED_METHODS=apps.open,apps.activate,input.type,files.write,verify.fileExists
+export RANGENT_DEV_LEASE_ALLOWED_APPS=com.apple.TextEdit
+export RANGENT_DEV_LEASE_ALLOWED_PATH_ROOTS="$HOME/RangentDemo"
+```
+
+`RANGENT_DEV_LEASE_TTL_SECONDS` is optional and defaults to 3600 seconds when absent, invalid, zero, or negative. Optional app and path scopes default to empty sets, which authorize no app targets or file paths.
+
+- [ ] **Step 2: Default Eve calls to the smoke lease**
+
+Update Eve's generic Mac tool wrapper so an explicit `leaseId` still wins, and omitted `leaseId` uses `RANGENT_DEFAULT_LEASE_ID` when present:
+
+```bash
+export RANGENT_DEFAULT_LEASE_ID=dev-smoke
+```
+
+Keep the existing `MacToolMethod` allowlist.
+
+- [ ] **Step 3: Run checks and commit**
+
+```bash
+swift test --package-path apps/mac/Rangent
+pnpm test
+pnpm typecheck
+pnpm --filter @rangent/eve-agent exec eve info
+git diff --check
+git add README.md docs/superpowers/plans/2026-07-05-rangent-v0-implementation.md apps/mac/Rangent packages/eve-agent
+git commit -m "feat(authority): add environment dev lease resolver"
 ```
 
 ### Task 15: Manual End-To-End Verification
@@ -2901,7 +2962,20 @@ Expected: `permissions.status` returns:
 }
 ```
 
-- [ ] **Step 2: Run the demo**
+- [ ] **Step 2: Configure the scoped smoke lease**
+
+Run these exports in the shells used to start the bridge and Eve:
+
+```bash
+mkdir -p "$HOME/RangentDemo"
+export RANGENT_DEFAULT_LEASE_ID=dev-smoke
+export RANGENT_DEV_LEASE_ID=dev-smoke
+export RANGENT_DEV_LEASE_ALLOWED_METHODS=apps.open,apps.activate,input.type,files.write,verify.fileExists
+export RANGENT_DEV_LEASE_ALLOWED_APPS=com.apple.TextEdit
+export RANGENT_DEV_LEASE_ALLOWED_PATH_ROOTS="$HOME/RangentDemo"
+```
+
+- [ ] **Step 3: Run the demo**
 
 Run:
 
@@ -2924,7 +2998,7 @@ Expected:
 - `~/RangentDemo/textedit-smoke.txt` exists.
 - The final Eve response cites bridge evidence.
 
-- [ ] **Step 3: Record verification**
+- [ ] **Step 4: Record verification**
 
 Create `docs/verification/2026-07-05-v0-smoke.md`:
 
@@ -2952,7 +3026,7 @@ Open TextEdit, type "Rangent can control the Mac", write the same text to ~/Rang
 The final agent response cited `verify.fileExists` for `~/RangentDemo/textedit-smoke.txt`.
 ```
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add docs/verification/2026-07-05-v0-smoke.md
