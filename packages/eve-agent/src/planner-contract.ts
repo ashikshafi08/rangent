@@ -17,6 +17,8 @@ export const MAC_TOOL_METHODS = [
   "input.hotkey",
   "files.read",
   "files.write",
+  "files.list",
+  "files.search",
   "verify.fileExists"
 ] as const;
 

@@ -15,6 +15,9 @@ public final class BridgeDispatcher: Sendable {
     /// mac.wait is bounded per call so it always returns before client response timeouts;
     /// the agent chains waits when it needs longer.
     static let maxWaitMilliseconds = 3_000.0
+    static let maxFileOperationSeconds = 2.0
+    static let maxFileResultLimit = 500
+    static let maxFileSearchDepth = 5
 
     private let appAdapter: any AppAdapting
     private let inputAdapter: any InputAdapting
@@ -190,6 +193,8 @@ public final class BridgeDispatcher: Sendable {
             let typed = inputAdapter.type(text: text)
             return .success(id: request.id, result: .object([
                 "typed": .bool(typed),
+                "deliveryVerified": .bool(false),
+                "charactersRequested": .number(Double(text.count)),
                 "targetBundleIdentifier": .string(targetBundleIdentifier)
             ]))
         case "input.hotkey":
@@ -242,13 +247,15 @@ public final class BridgeDispatcher: Sendable {
             }
 
             do {
-                let written = try fileAdapter.writeText(path: path, text: text)
+                let written = try performFileOperation {
+                    try self.fileAdapter.writeText(path: path, text: text)
+                }
                 return .success(id: request.id, result: .object([
                     "written": .bool(written),
                     "path": .string(path)
                 ]))
             } catch {
-                return fileErrorResponse(id: request.id)
+                return fileErrorResponse(id: request.id, error: error)
             }
         case "files.read":
             guard let path = filePath(from: request) else {
@@ -268,13 +275,80 @@ public final class BridgeDispatcher: Sendable {
             }
 
             do {
-                let text = try fileAdapter.readText(path: path)
+                let text = try performFileOperation {
+                    try self.fileAdapter.readText(path: path)
+                }
                 return .success(id: request.id, result: .object([
                     "text": .string(text),
                     "path": .string(path)
                 ]))
             } catch {
-                return fileErrorResponse(id: request.id)
+                return fileErrorResponse(id: request.id, error: error)
+            }
+        case "files.list":
+            guard let path = filePath(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "path is required and must be a non-empty string"
+                )
+            }
+            guard let options = fileListOptions(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "limit, sortBy, and includeHidden must be valid when provided"
+                )
+            }
+
+            let decision = AuthorityKernel().decide(
+                method: "files.list",
+                lease: resolveLease(id: request.leaseId),
+                targetPath: path
+            )
+            guard decision.allowed else {
+                return authorityDeniedResponse(id: request.id, reason: decision.reason)
+            }
+
+            do {
+                let items = try performFileOperation {
+                    try self.fileAdapter.list(path: path, options: options)
+                }
+                return .success(id: request.id, result: .object([
+                    "path": .string(path),
+                    "items": fileMetadataArray(items)
+                ]))
+            } catch {
+                return fileErrorResponse(id: request.id, error: error)
+            }
+        case "files.search":
+            guard let options = fileSearchOptions(from: request) else {
+                return invalidParamsResponse(
+                    id: request.id,
+                    message: "roots is required and must contain non-empty paths"
+                )
+            }
+
+            let lease = resolveLease(id: request.leaseId)
+            for root in options.roots {
+                let decision = AuthorityKernel().decide(
+                    method: "files.search",
+                    lease: lease,
+                    targetPath: root
+                )
+                guard decision.allowed else {
+                    return authorityDeniedResponse(id: request.id, reason: decision.reason)
+                }
+            }
+
+            do {
+                let items = try performFileOperation {
+                    try self.fileAdapter.search(options: options)
+                }
+                return .success(id: request.id, result: .object([
+                    "roots": .array(options.roots.map(JSONValue.string)),
+                    "items": fileMetadataArray(items)
+                ]))
+            } catch {
+                return fileErrorResponse(id: request.id, error: error)
             }
         case "verify.fileExists":
             guard let path = filePath(from: request) else {
@@ -293,8 +367,17 @@ public final class BridgeDispatcher: Sendable {
                 return authorityDeniedResponse(id: request.id, reason: decision.reason)
             }
 
+            let exists: Bool
+            do {
+                exists = try performFileOperation {
+                    self.fileAdapter.exists(path: path)
+                }
+            } catch {
+                return fileErrorResponse(id: request.id, error: error)
+            }
+
             return .success(id: request.id, result: .object([
-                "exists": .bool(fileAdapter.exists(path: path)),
+                "exists": .bool(exists),
                 "path": .string(path)
             ]))
         default:
@@ -403,6 +486,140 @@ public final class BridgeDispatcher: Sendable {
         return (path as NSString).expandingTildeInPath
     }
 
+    private func fileRoots(from request: BridgeRequest) -> [String]? {
+        guard case let .array(roots) = request.params["roots"], !roots.isEmpty else {
+            return nil
+        }
+
+        var paths: [String] = []
+        paths.reserveCapacity(roots.count)
+        for root in roots {
+            guard case let .string(path) = root, !path.isEmpty else {
+                return nil
+            }
+            paths.append((path as NSString).expandingTildeInPath)
+        }
+
+        return paths
+    }
+
+    private func fileListOptions(from request: BridgeRequest) -> FileListOptions? {
+        guard let limit = fileLimit(from: request, defaultValue: 100),
+              let sortBy = fileSortKey(from: request, defaultValue: .name),
+              let includeHidden = optionalBool(from: request, key: "includeHidden")
+        else {
+            return nil
+        }
+
+        return FileListOptions(limit: limit, sortBy: sortBy, includeHidden: includeHidden)
+    }
+
+    private func fileSearchOptions(from request: BridgeRequest) -> FileSearchOptions? {
+        guard let roots = fileRoots(from: request),
+              let limit = fileLimit(from: request, defaultValue: 50),
+              let sortBy = fileSortKey(from: request, defaultValue: .modifiedAt),
+              let maxDepth = fileMaxDepth(from: request),
+              let includeHidden = optionalBool(from: request, key: "includeHidden"),
+              let extensions = fileExtensions(from: request)
+        else {
+            return nil
+        }
+
+        return FileSearchOptions(
+            roots: roots,
+            nameContains: optionalNonEmptyString(from: request, key: "nameContains"),
+            extensions: extensions,
+            limit: limit,
+            sortBy: sortBy,
+            maxDepth: maxDepth,
+            includeHidden: includeHidden
+        )
+    }
+
+    private func fileLimit(from request: BridgeRequest, defaultValue: Int) -> Int? {
+        guard let value = request.params["limit"] else {
+            return defaultValue
+        }
+        guard case let .number(limit) = value,
+              limit.isFinite,
+              limit >= 1,
+              limit <= Double(Self.maxFileResultLimit),
+              limit.rounded() == limit
+        else {
+            return nil
+        }
+
+        return Int(limit)
+    }
+
+    private func fileMaxDepth(from request: BridgeRequest) -> Int? {
+        guard let value = request.params["maxDepth"] else {
+            return 0
+        }
+        guard case let .number(maxDepth) = value,
+              maxDepth.isFinite,
+              maxDepth >= 0,
+              maxDepth <= Double(Self.maxFileSearchDepth),
+              maxDepth.rounded() == maxDepth
+        else {
+            return nil
+        }
+
+        return Int(maxDepth)
+    }
+
+    private func fileSortKey(from request: BridgeRequest, defaultValue: FileSortKey) -> FileSortKey? {
+        guard let value = request.params["sortBy"] else {
+            return defaultValue
+        }
+        guard case let .string(sortBy) = value else {
+            return nil
+        }
+
+        return FileSortKey(rawValue: sortBy)
+    }
+
+    private func optionalBool(from request: BridgeRequest, key: String) -> Bool? {
+        guard let value = request.params[key] else {
+            return false
+        }
+        guard case let .bool(bool) = value else {
+            return nil
+        }
+
+        return bool
+    }
+
+    private func optionalNonEmptyString(from request: BridgeRequest, key: String) -> String? {
+        guard case let .string(value) = request.params[key],
+              !value.isEmpty
+        else {
+            return nil
+        }
+
+        return value
+    }
+
+    private func fileExtensions(from request: BridgeRequest) -> [String]? {
+        guard let value = request.params["extensions"] else {
+            return []
+        }
+        guard case let .array(values) = value else {
+            return nil
+        }
+
+        var extensions: [String] = []
+        extensions.reserveCapacity(values.count)
+        for value in values {
+            guard case let .string(ext) = value, !ext.isEmpty else {
+                return nil
+            }
+            extensions.append(ext.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased())
+        }
+
+        return extensions
+    }
+
     private func fileText(from request: BridgeRequest) -> String? {
         for key in ["text", "content"] {
             if case let .string(text) = request.params[key] {
@@ -411,6 +628,29 @@ public final class BridgeDispatcher: Sendable {
         }
 
         return nil
+    }
+
+    private func performFileOperation<T>(_ operation: @escaping @Sendable () throws -> T) throws -> T {
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = FileOperationResultBox<T>()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                box.result = .success(try operation())
+            } catch {
+                box.result = .failure(error)
+            }
+            semaphore.signal()
+        }
+
+        guard semaphore.wait(timeout: .now() + Self.maxFileOperationSeconds) == .success else {
+            throw FileOperationError.timedOut
+        }
+        guard let result = box.result else {
+            throw FileOperationError.failedWithoutResult
+        }
+
+        return try result.get()
     }
 
     private func captureScreenResponse(id: String) -> BridgeResponse {
@@ -455,6 +695,25 @@ public final class BridgeDispatcher: Sendable {
         ])
     }
 
+    private func fileMetadataArray(_ items: [FileMetadata]) -> JSONValue {
+        .array(items.map(fileMetadataJSON))
+    }
+
+    private func fileMetadataJSON(_ item: FileMetadata) -> JSONValue {
+        var object: [String: JSONValue] = [
+            "path": .string(item.path),
+            "name": .string(item.name),
+            "isDirectory": .bool(item.isDirectory)
+        ]
+        if let sizeBytes = item.sizeBytes {
+            object["sizeBytes"] = .number(Double(sizeBytes))
+        }
+        if let modifiedAt = item.modifiedAt {
+            object["modifiedAt"] = .string(modifiedAt)
+        }
+        return .object(object)
+    }
+
     private func missingBundleIdentifierResponse(id: String) -> BridgeResponse {
         .failure(id: id, error: BridgeError(
             code: "invalid_params",
@@ -479,11 +738,28 @@ public final class BridgeDispatcher: Sendable {
         ))
     }
 
-    private func fileErrorResponse(id: String) -> BridgeResponse {
-        .failure(id: id, error: BridgeError(
+    private func fileErrorResponse(id: String, error: Error) -> BridgeResponse {
+        if case FileOperationError.timedOut = error {
+            return .failure(id: id, error: BridgeError(
+                code: "file_timeout",
+                message: "File operation timed out",
+                recoverable: true
+            ))
+        }
+
+        return .failure(id: id, error: BridgeError(
             code: "file_error",
             message: "File operation failed",
             recoverable: true
         ))
     }
+}
+
+private enum FileOperationError: Error {
+    case timedOut
+    case failedWithoutResult
+}
+
+private final class FileOperationResultBox<T>: @unchecked Sendable {
+    var result: Result<T, Error>?
 }

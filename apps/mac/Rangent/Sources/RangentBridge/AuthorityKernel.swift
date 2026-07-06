@@ -205,6 +205,8 @@ public final class AuthorityKernel {
         Set([
             "files.read",
             "files.write",
+            "files.list",
+            "files.search",
             "verify.fileExists"
         ]).contains(method)
     }

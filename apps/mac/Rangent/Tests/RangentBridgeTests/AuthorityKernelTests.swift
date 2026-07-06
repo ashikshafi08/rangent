@@ -683,6 +683,8 @@ final class AuthorityKernelTests: XCTestCase {
         [
             "files.read",
             "files.write",
+            "files.list",
+            "files.search",
             "verify.fileExists"
         ]
     }

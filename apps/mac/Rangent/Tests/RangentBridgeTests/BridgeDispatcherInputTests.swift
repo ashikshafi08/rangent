@@ -292,8 +292,11 @@ final class BridgeDispatcherInputTests: XCTestCase {
         let object = try encodedInputObject(from: response)
         XCTAssertEqual(object["id"] as? String, "req_type")
         XCTAssertEqual(object["ok"] as? Bool, true)
-        XCTAssertEqual((object["result"] as? [String: Any])?["typed"] as? Bool, true)
-        XCTAssertEqual((object["result"] as? [String: Any])?["targetBundleIdentifier"] as? String, "com.apple.TextEdit")
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        XCTAssertEqual(result["typed"] as? Bool, true)
+        XCTAssertEqual(result["deliveryVerified"] as? Bool, false)
+        XCTAssertEqual(result["charactersRequested"] as? Int, 5)
+        XCTAssertEqual(result["targetBundleIdentifier"] as? String, "com.apple.TextEdit")
         XCTAssertEqual(inputAdapter.typedTexts, ["hello"])
     }
 
