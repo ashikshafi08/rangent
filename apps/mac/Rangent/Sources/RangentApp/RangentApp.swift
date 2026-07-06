@@ -1,30 +1,49 @@
 import AppKit
 import Foundation
 import RangentBridge
+import SwiftUI
 
 @main
-struct RangentAppMain {
-    static func main() {
-        let app = NSApplication.shared
-        let delegate = RangentAppDelegate()
-        app.delegate = delegate
-        app.setActivationPolicy(.accessory)
-        app.run()
+struct RangentAppMain: App {
+    @NSApplicationDelegateAdaptor(RangentAppDelegate.self)
+    private var appDelegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            RangentMenuView(model: appDelegate.model)
+        } label: {
+            Label("Rangent", systemImage: appDelegate.model.menuBarSystemImage)
+        }
+        .menuBarExtraStyle(.window)
+
+        Settings {
+            RangentSettingsView(model: appDelegate.model)
+        }
     }
 }
 
+@MainActor
 final class RangentAppDelegate: NSObject, NSApplicationDelegate {
+    let model = RangentAppModel()
+
     private var server: BridgeServer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        startBridge()
+        model.refresh()
+    }
+
+    private func startBridge() {
         do {
-            let server = BridgeServer(socketPath: "/tmp/rangent-bridge.sock")
+            let server = BridgeServer(socketPath: bridgeSocketPath)
             try server.start()
             self.server = server
-            fputs("Rangent bridge listening on /tmp/rangent-bridge.sock\n", stderr)
+            model.bridgeState = .ready(socketPath: bridgeSocketPath)
+            fputs("Rangent bridge listening on \(bridgeSocketPath)\n", stderr)
         } catch {
+            model.bridgeState = .failed(message: String(describing: error))
             fputs("Rangent bridge failed to start: \(error)\n", stderr)
-            NSApp.terminate(nil)
         }
     }
 }
