@@ -17,12 +17,7 @@ const NormalizedCoordinate = z.number().int().min(0).max(1000);
 
 const VisionElementSchema = z.object({
   label: z.string(),
-  box: z.tuple([
-    NormalizedCoordinate,
-    NormalizedCoordinate,
-    NormalizedCoordinate,
-    NormalizedCoordinate
-  ]),
+  box: z.array(NormalizedCoordinate).length(4),
   confidence: z.number().min(0).max(1)
 });
 
@@ -181,7 +176,7 @@ export async function inspectScreenshot(
         role: "user",
         content: [
           { type: "text", text: input.question },
-          { type: "image", image: imageBytes, mediaType: "image/png" }
+          { type: "file", data: imageBytes, mediaType: "image/png" }
         ]
       }
     ]

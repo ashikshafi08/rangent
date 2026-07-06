@@ -183,9 +183,9 @@ describe("inspectScreenshot", () => {
     expect(call.model).toBe(DEFAULT_VISION_MODEL);
     const content = call.messages[0].content;
     expect(content[0]).toEqual({ type: "text", text: "What app is visible?" });
-    expect(content[1].type).toBe("image");
+    expect(content[1].type).toBe("file");
     expect(content[1].mediaType).toBe("image/png");
-    expect(Buffer.from(content[1].image).equals(pngBytes)).toBe(true);
+    expect(Buffer.from(content[1].data).equals(pngBytes)).toBe(true);
   });
 
   it("grounds elements to screen points when capture metadata is provided", async () => {
