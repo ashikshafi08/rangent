@@ -3,10 +3,15 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { BridgeClient } from "./bridge-client.js";
 import { createEvidenceLog } from "./evidence-log.js";
-import { runEveSessionTask } from "./eve-session-runner.js";
+import {
+  runEveSessionTask,
+  type EveSessionTiming
+} from "./eve-session-runner.js";
+import { formatDuration } from "./run-timing.js";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -26,6 +31,14 @@ type CliEnv = NodeJS.ProcessEnv;
 interface PermissionStatus {
   accessibilityTrusted?: unknown;
   screenRecordingGranted?: unknown;
+}
+
+interface CliRunTiming {
+  totalMs: number;
+  envMs: number;
+  bridgePermissionsMs?: number;
+  eveStartupMs?: number;
+  eveSession?: EveSessionTiming;
 }
 
 export type EveServerPlan =
@@ -80,6 +93,7 @@ export async function runRangentCli(
   argv: readonly string[],
   env: CliEnv = process.env
 ) {
+  const runStartedAt = performance.now();
   const parsed = parseRangentArgs(argv);
 
   if (parsed.kind === "help") {
@@ -93,7 +107,9 @@ export async function runRangentCli(
     return 1;
   }
 
+  const envStartedAt = performance.now();
   const childEnv = buildTaskRunnerEnv(parsed.task, parsed.expectMacTool, env);
+  const envMs = elapsedSince(envStartedAt);
   const eveServerPlan = resolveEveServerPlan(childEnv);
 
   if (parsed.dryRun) {
@@ -108,7 +124,9 @@ export async function runRangentCli(
     return 1;
   }
 
+  const bridgePermissionsStartedAt = performance.now();
   const permissions = await readBridgePermissions(childEnv);
+  const bridgePermissionsMs = elapsedSince(bridgePermissionsStartedAt);
   if (
     permissions.accessibilityTrusted !== true ||
     permissions.screenRecordingGranted !== true
@@ -136,11 +154,17 @@ export async function runRangentCli(
   const evidenceLog = createEvidenceLog({
     path: childEnv.RANGENT_EVIDENCE_PATH
   });
+  childEnv.RANGENT_EVIDENCE_PATH = evidenceLog.path;
   let eveServer: ActiveEveServer | undefined;
+  let eveStartupMs: number | undefined;
   evidenceLog.write("run.started", {
     task: parsed.task,
     eveServer: eveServerPlan,
-    expectMacTool: parsed.expectMacTool
+    expectMacTool: parsed.expectMacTool,
+    timing: {
+      envMs: Math.round(envMs),
+      bridgePermissionsMs: Math.round(bridgePermissionsMs)
+    }
   });
   evidenceLog.write("preflight.permissions", {
     result: permissions
@@ -148,7 +172,9 @@ export async function runRangentCli(
   console.log(`evidence: ${evidenceLog.path}`);
 
   try {
+    const eveStartupStartedAt = performance.now();
     eveServer = await startEveServer(eveServerPlan, childEnv);
+    eveStartupMs = elapsedSince(eveStartupStartedAt);
     console.log(
       `eve host: ${eveServer.host}${eveServer.managed ? " (managed)" : ""}`
     );
@@ -172,12 +198,21 @@ export async function runRangentCli(
       console.log(
         `completed: session=${result.sessionId} macToolCalls=${result.macToolCallCount} macToolFailures=${result.macToolFailureCount}`
       );
+      const timing = buildRunTiming({
+        runStartedAt,
+        envMs,
+        bridgePermissionsMs,
+        eveStartupMs,
+        eveSession: result.timing
+      });
       evidenceLog.write("run.completed", {
         status: "succeeded",
         sessionId: result.sessionId,
         macToolCallCount: result.macToolCallCount,
-        macToolFailureCount: result.macToolFailureCount
+        macToolFailureCount: result.macToolFailureCount,
+        timing
       });
+      printRunTiming(timing);
       return 0;
     }
 
@@ -187,14 +222,23 @@ export async function runRangentCli(
     if (result.error !== undefined) {
       console.error(`${result.error.code}: ${result.error.message}`);
     }
+    const timing = buildRunTiming({
+      runStartedAt,
+      envMs,
+      bridgePermissionsMs,
+      eveStartupMs,
+      eveSession: result.timing
+    });
     evidenceLog.write("run.completed", {
       status: "failed",
       reason: result.reason,
       sessionId: result.sessionId,
       macToolCallCount: result.macToolCallCount,
       macToolFailureCount: result.macToolFailureCount,
-      error: result.error
+      error: result.error,
+      timing
     });
+    printRunTiming(timing, console.error);
     return 1;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -204,11 +248,19 @@ export async function runRangentCli(
         "Make sure the Eve host is reachable or unset RANGENT_EVE_HOST to let Rangent manage a local Eve server."
       );
     }
+    const timing = buildRunTiming({
+      runStartedAt,
+      envMs,
+      bridgePermissionsMs,
+      eveStartupMs
+    });
     evidenceLog.write("run.completed", {
       status: "failed",
       reason: "eve_unreachable",
-      error: { message }
+      error: { message },
+      timing
     });
+    printRunTiming(timing, console.error);
     return 1;
   } finally {
     await eveServer?.close();
@@ -341,6 +393,59 @@ function formatSet(value: string | undefined) {
 
 function formatBoolean(value: unknown) {
   return value === true ? "true" : value === false ? "false" : "unknown";
+}
+
+function buildRunTiming(input: {
+  runStartedAt: number;
+  envMs: number;
+  bridgePermissionsMs?: number;
+  eveStartupMs?: number;
+  eveSession?: EveSessionTiming;
+}): CliRunTiming {
+  return {
+    totalMs: Math.round(elapsedSince(input.runStartedAt)),
+    envMs: Math.round(input.envMs),
+    bridgePermissionsMs: roundOptionalMs(input.bridgePermissionsMs),
+    eveStartupMs: roundOptionalMs(input.eveStartupMs),
+    eveSession: input.eveSession
+  };
+}
+
+function printRunTiming(
+  timing: CliRunTiming,
+  write: (message: string) => void = console.log
+) {
+  write(formatRunTiming(timing));
+}
+
+function formatRunTiming(timing: CliRunTiming) {
+  const events = timing.eveSession?.events;
+  const toolTotals = events?.toolTotals ?? {};
+  const parts = [
+    `total=${formatDuration(timing.totalMs)}`,
+    `preflight=${formatDuration(timing.bridgePermissionsMs)}`,
+    `eveStart=${formatDuration(timing.eveStartupMs)}`
+  ];
+
+  if (timing.eveSession !== undefined) {
+    parts.push(`eveSession=${formatDuration(timing.eveSession.totalMs)}`);
+    parts.push(`modelWait=${formatDuration(events?.modelWaitMs)}`);
+    parts.push(`toolCalls=${formatDuration(events?.toolCallMs)}`);
+    parts.push(`mac=${formatDuration(toolTotals.mac?.totalMs)}`);
+    parts.push(`vision=${formatDuration(toolTotals.vision?.totalMs)}`);
+    parts.push(`intentionalWait=${formatDuration(events?.macWaitRequestedMs)}`);
+    parts.push(`steps=${String(events?.stepCount ?? 0)}`);
+  }
+
+  return `timing: ${parts.join(" · ")}`;
+}
+
+function elapsedSince(startMs: number) {
+  return performance.now() - startMs;
+}
+
+function roundOptionalMs(value: number | undefined) {
+  return value === undefined ? undefined : Math.round(value);
 }
 
 interface ActiveEveServer {
