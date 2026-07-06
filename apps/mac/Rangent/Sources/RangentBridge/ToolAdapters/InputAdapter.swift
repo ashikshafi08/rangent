@@ -7,6 +7,11 @@ protocol InputAdapting: AnyObject, Sendable {
     func hotkey(keys: [String]) -> Bool
 }
 
+enum KeyboardStroke: Equatable {
+    case unicode(String)
+    case keyCode(CGKeyCode)
+}
+
 public final class InputAdapter: InputAdapting {
     public init() {}
 
@@ -39,20 +44,11 @@ public final class InputAdapter: InputAdapting {
             return false
         }
 
-        for character in text {
-            let utf16 = Array(String(character).utf16)
-            guard
-                let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-                let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
-            else {
+        for stroke in Self.keyboardPlan(for: text) {
+            guard post(stroke) else {
                 return false
             }
-
-            utf16.withUnsafeBufferPointer { buffer in
-                down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: buffer.baseAddress)
-            }
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            usleep(500)
         }
         return true
     }
@@ -104,6 +100,58 @@ public final class InputAdapter: InputAdapting {
 
     private static func normalizedKey(_ key: String) -> String {
         key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func keyboardPlan(for text: String) -> [KeyboardStroke] {
+        text.map { character in
+            switch character {
+            case "\n", "\r":
+                return .keyCode(36)
+            case "\t":
+                return .keyCode(48)
+            default:
+                return .unicode(String(character))
+            }
+        }
+    }
+
+    private func post(_ stroke: KeyboardStroke) -> Bool {
+        switch stroke {
+        case let .keyCode(keyCode):
+            return postKeyCode(keyCode)
+        case let .unicode(text):
+            return postUnicode(text)
+        }
+    }
+
+    private func postKeyCode(_ keyCode: CGKeyCode) -> Bool {
+        guard
+            let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false)
+        else {
+            return false
+        }
+
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+
+    private func postUnicode(_ text: String) -> Bool {
+        let utf16 = Array(text.utf16)
+        guard
+            let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+        else {
+            return false
+        }
+
+        utf16.withUnsafeBufferPointer { buffer in
+            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: buffer.baseAddress)
+        }
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
     }
 
     private static let modifierFlags: [String: CGEventFlags] = [

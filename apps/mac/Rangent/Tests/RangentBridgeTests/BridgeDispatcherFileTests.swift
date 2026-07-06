@@ -234,7 +234,8 @@ final class BridgeDispatcherFileTests: XCTestCase {
             }
         )
 
-        let responses = fileRequests(leaseId: "lease_files", path: path).map { dispatcher.handle($0) }
+        let responses = fileRequests(leaseId: "lease_files", path: path)
+            .map { dispatcher.handle($0) }
 
         XCTAssertEqual(responses, [
             BridgeResponse.success(id: "req_write", result: .object([
@@ -253,6 +254,106 @@ final class BridgeDispatcherFileTests: XCTestCase {
         XCTAssertEqual(fileAdapter.writes, [FileWrite(path: path, text: "hello")])
         XCTAssertEqual(fileAdapter.reads, [path])
         XCTAssertEqual(fileAdapter.existsChecks, [path])
+    }
+
+    func testFilesListAndSearchWithInScopePathReturnMetadata() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        let path = allowedRoot.appendingPathComponent("file.txt").path
+        let fileAdapter = SpyFileAdapter()
+        let metadata = FileMetadata(path: path, name: "file.txt", isDirectory: false)
+        fileAdapter.listResults[allowedRoot.path] = [metadata]
+        fileAdapter.searchResults = [metadata]
+        let dispatcher = BridgeDispatcher(
+            fileAdapter: fileAdapter,
+            leaseResolver: { leaseId in
+                leaseId == "lease_files"
+                    ? makeFileLease(
+                        allowedMethods: ["files.list", "files.search"],
+                        allowedPathRoots: [allowedRoot.path]
+                    )
+                    : nil
+            }
+        )
+
+        let listResponse = dispatcher.handle(BridgeRequest(
+            id: "req_list",
+            method: "files.list",
+            leaseId: "lease_files",
+            params: ["path": .string(allowedRoot.path)]
+        ))
+        let searchResponse = dispatcher.handle(BridgeRequest(
+            id: "req_search",
+            method: "files.search",
+            leaseId: "lease_files",
+            params: [
+                "roots": .array([.string(allowedRoot.path)]),
+                "nameContains": .string("file"),
+                "extensions": .array([.string("txt")]),
+                "limit": .number(5),
+                "sortBy": .string("modifiedAt"),
+                "maxDepth": .number(4)
+            ]
+        ))
+
+        let item = JSONValue.object([
+            "path": .string(path),
+            "name": .string("file.txt"),
+            "isDirectory": .bool(false)
+        ])
+        XCTAssertEqual(listResponse, .success(id: "req_list", result: .object([
+            "path": .string(allowedRoot.path),
+            "items": .array([item])
+        ])))
+        XCTAssertEqual(searchResponse, .success(id: "req_search", result: .object([
+            "roots": .array([.string(allowedRoot.path)]),
+            "items": .array([item])
+        ])))
+        XCTAssertEqual(fileAdapter.lists, [FileListCall(path: allowedRoot.path, options: .default)])
+        XCTAssertEqual(fileAdapter.searches, [
+            FileSearchOptions(
+                roots: [allowedRoot.path],
+                nameContains: "file",
+                extensions: ["txt"],
+                limit: 5,
+                sortBy: .modifiedAt,
+                maxDepth: 4,
+                includeHidden: false
+            )
+        ])
+    }
+
+    func testFilesListTimeoutReturnsRecoverableError() throws {
+        let tempDirectory = try makeTemporaryDirectory()
+        let allowedRoot = tempDirectory.appendingPathComponent("rangent-demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: allowedRoot, withIntermediateDirectories: true)
+        let fileAdapter = SpyFileAdapter()
+        fileAdapter.listDelaySeconds = 3
+        let dispatcher = BridgeDispatcher(
+            fileAdapter: fileAdapter,
+            leaseResolver: { leaseId in
+                leaseId == "lease_files"
+                    ? makeFileLease(
+                        allowedMethods: ["files.list"],
+                        allowedPathRoots: [allowedRoot.path]
+                    )
+                    : nil
+            }
+        )
+
+        let response = dispatcher.handle(BridgeRequest(
+            id: "req_list",
+            method: "files.list",
+            leaseId: "lease_files",
+            params: ["path": .string(allowedRoot.path)]
+        ))
+
+        XCTAssertEqual(response, .failure(id: "req_list", error: BridgeError(
+            code: "file_timeout",
+            message: "File operation timed out",
+            recoverable: true
+        )))
     }
 
     func testFilesWriteAcceptsContentAlias() throws {
@@ -309,7 +410,8 @@ final class BridgeDispatcherFileTests: XCTestCase {
             }
         )
 
-        let responses = fileRequests(leaseId: "lease_files", path: tildePath).map { dispatcher.handle($0) }
+        let responses = fileRequests(leaseId: "lease_files", path: tildePath)
+            .map { dispatcher.handle($0) }
 
         XCTAssertEqual(responses, [
             BridgeResponse.success(id: "req_write", result: .object([
@@ -430,15 +532,25 @@ private struct FileWrite: Equatable {
     let text: String
 }
 
+private struct FileListCall: Equatable {
+    let path: String
+    let options: FileListOptions
+}
+
 private final class SpyFileAdapter: FileAdapting, @unchecked Sendable {
     var writeResult = true
     var readResults: [String: String] = [:]
     var existsResults: [String: Bool] = [:]
+    var listResults: [String: [FileMetadata]] = [:]
+    var searchResults: [FileMetadata] = []
+    var listDelaySeconds: TimeInterval = 0
     var writeError: Error?
     var readError: Error?
     private(set) var writes: [FileWrite] = []
     private(set) var reads: [String] = []
     private(set) var existsChecks: [String] = []
+    private(set) var lists: [FileListCall] = []
+    private(set) var searches: [FileSearchOptions] = []
 
     func writeText(path: String, text: String) throws -> Bool {
         writes.append(FileWrite(path: path, text: text))
@@ -459,6 +571,19 @@ private final class SpyFileAdapter: FileAdapting, @unchecked Sendable {
     func exists(path: String) -> Bool {
         existsChecks.append(path)
         return existsResults[path] ?? false
+    }
+
+    func list(path: String, options: FileListOptions) throws -> [FileMetadata] {
+        lists.append(FileListCall(path: path, options: options))
+        if listDelaySeconds > 0 {
+            Thread.sleep(forTimeInterval: listDelaySeconds)
+        }
+        return listResults[path] ?? []
+    }
+
+    func search(options: FileSearchOptions) throws -> [FileMetadata] {
+        searches.append(options)
+        return searchResults
     }
 }
 

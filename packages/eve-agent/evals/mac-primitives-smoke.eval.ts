@@ -2,7 +2,11 @@ import { defineEval } from "eve/evals";
 import { MAC_TOOL_METHODS } from "../src/planner-contract.js";
 
 export const MAC_PRIMITIVES_SMOKE_PROMPT =
-  "Using only the mac tool and the default lease, run a generic Mac primitive smoke test. Call permissions.status, apps.frontmost, apps.listRunning, screen.capture (report the returned imagePath), and ax.inspect. Then open TextEdit with apps.open using bundleIdentifier com.apple.TextEdit, activate it with apps.activate, press command+a with input.hotkey using keys ['command','a'], click at x 320 y 320 with input.click, type 'Rangent primitive coverage' with input.type, write 'Rangent primitive coverage' to ~/RangentDemo/primitive-smoke.txt with files.write, read the same path with files.read, and verify it exists with verify.fileExists. Stop after reporting the bridge evidence.";
+  "Using only the mac tool and the default lease, run a generic Mac primitive smoke test. " +
+  "Call permissions.status, apps.frontmost, apps.listRunning, screen.capture (report the returned imagePath), and ax.inspect. " +
+  "Then open TextEdit with apps.open using bundleIdentifier com.apple.TextEdit, activate it with apps.activate, press command+a with input.hotkey using keys ['command','a'], click at x 320 y 320 with input.click, and type 'Rangent primitive coverage' with input.type. " +
+  "Write 'Rangent primitive coverage' to ~/RangentDemo/primitive-smoke.txt with files.write, read the same path with files.read, list ~/RangentDemo with files.list, search ~/RangentDemo with files.search using extension txt, nameContains primitive, and maxDepth 0, and verify it exists with verify.fileExists. " +
+  "Stop after reporting the bridge evidence.";
 
 export const MAC_PRIMITIVES_SMOKE_EXPECTED_EVIDENCE = MAC_TOOL_METHODS;
 

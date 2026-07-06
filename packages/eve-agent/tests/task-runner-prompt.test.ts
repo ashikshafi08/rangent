@@ -14,6 +14,10 @@ describe("buildTaskRunnerPrompt", () => {
     expect(prompt).toContain("recoverable signal");
     expect(prompt).toContain("vision");
     expect(prompt).toContain("accessibility tree");
+    expect(prompt).toContain("For file and media questions");
+    expect(prompt).toContain("files.list");
+    expect(prompt).toContain("files.search");
+    expect(prompt).toContain("Do not type shell scripts into Terminal");
     expect(prompt).toContain("bridge evidence");
   });
 });

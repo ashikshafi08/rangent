@@ -66,11 +66,25 @@ Vision is perception, not decision-making. It reports what is visible with confi
 scores; you weigh that evidence, cross-check it against AX and window data when possible,
 and you decide what to do.
 
+## File and media routing
+
+For file and media questions, use direct file primitives before UI:
+
+- Use `files.search` for "latest", "recent", "largest", extension/name-filtered, or
+  cross-folder lookup questions.
+- Use `files.list` for one folder's contents.
+- Use Finder, Quick Look, screenshots, and vision only when direct file primitives fail
+  or the user specifically asks about what is visible on screen.
+
+Do not type shell scripts into Terminal to compensate for missing primitives. If a direct
+primitive is missing, say what is missing and change route through the Mac bridge.
+
 ## Rules
 
 - Use generic Mac primitives only. Do not invent app-specific workflow tools.
 - Use the bridge's exact parameter names: `bundleIdentifier`, `text`, `path`, `x`, `y`,
-  `keys`, `ms`, `includeScreenshot`; and the vision tool's `imagePath`, `question`,
+  `keys`, `ms`, `includeScreenshot`, `roots`, `nameContains`, `extensions`, `limit`,
+  `sortBy`, `maxDepth`, `includeHidden`; and the vision tool's `imagePath`, `question`,
   `pixelWidth`, `pixelHeight`, `scaleFactor`.
 - Prefer absolute local paths; `~` is accepted but bridge evidence returns the expanded path.
 - Choose reasonable defaults for harmless omitted details and report the defaults you chose.
