@@ -112,28 +112,6 @@ final class BridgeDispatcherTests: XCTestCase {
         }
     }
 
-    func testScreenCaptureDispatchReturnsStatusObservationWithoutLease() {
-        let dispatcher = BridgeDispatcher()
-        let request = BridgeRequest(id: "req_screen", method: "screen.capture", leaseId: nil, params: [:])
-
-        let response = dispatcher.handle(request)
-
-        guard case let .success(id, .object(result)) = response else {
-            XCTFail("Expected screen.capture to succeed")
-            return
-        }
-
-        XCTAssertEqual(id, "req_screen")
-        if case .bool? = result["screenRecordingGranted"] {
-        } else {
-            XCTFail("Expected screenRecordingGranted boolean")
-        }
-        if case .number? = result["mainDisplayId"] {
-        } else {
-            XCTFail("Expected mainDisplayId number")
-        }
-    }
-
     func testUnknownMethod() {
         let dispatcher = BridgeDispatcher()
         let request = BridgeRequest(id: "req_2", method: "demo.nope", leaseId: nil, params: [:])

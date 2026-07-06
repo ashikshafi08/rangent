@@ -19,6 +19,7 @@ public final class BridgeDispatcher: Sendable {
     private let appAdapter: any AppAdapting
     private let inputAdapter: any InputAdapting
     private let fileAdapter: any FileAdapting
+    private let screenCapturer: any ScreenCapturing
     private let leaseResolver: @Sendable (String) -> Lease?
     private let waitSleeper: @Sendable (TimeInterval) -> Void
 
@@ -37,12 +38,14 @@ public final class BridgeDispatcher: Sendable {
         appAdapter: any AppAdapting = AppAdapter(),
         inputAdapter: any InputAdapting = InputAdapter(),
         fileAdapter: any FileAdapting = FileAdapter(),
+        screenCapturer: any ScreenCapturing = ScreenshotAdapter(),
         leaseResolver: @escaping @Sendable (String) -> Lease? = { _ in nil },
         waitSleeper: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.appAdapter = appAdapter
         self.inputAdapter = inputAdapter
         self.fileAdapter = fileAdapter
+        self.screenCapturer = screenCapturer
         self.leaseResolver = leaseResolver
         self.waitSleeper = waitSleeper
     }
@@ -63,7 +66,7 @@ public final class BridgeDispatcher: Sendable {
         case "ax.inspect":
             return .success(id: request.id, result: AccessibilityAdapter().inspectFrontmost())
         case "screen.capture":
-            return .success(id: request.id, result: ScreenAdapter().captureStatus())
+            return captureScreenResponse(id: request.id)
         case "apps.frontmost":
             return .success(id: request.id, result: .object(appAdapter.frontmost()))
         case "apps.listRunning":
@@ -396,6 +399,38 @@ public final class BridgeDispatcher: Sendable {
         }
 
         return nil
+    }
+
+    private func captureScreenResponse(id: String) -> BridgeResponse {
+        do {
+            let shot = try screenCapturer.captureMainDisplay()
+            return .success(id: id, result: screenshotEvidenceJSON(shot))
+        } catch ScreenshotError.permissionMissing {
+            return .failure(id: id, error: BridgeError(
+                code: "permission_missing",
+                message: "Screen Recording permission is not granted",
+                recoverable: true
+            ))
+        } catch {
+            return .failure(id: id, error: BridgeError(
+                code: "screen_capture_failed",
+                message: "Screen capture failed",
+                recoverable: true
+            ))
+        }
+    }
+
+    private func screenshotEvidenceJSON(_ shot: ScreenshotEvidence) -> JSONValue {
+        .object([
+            "imagePath": .string(shot.imagePath),
+            "pixelWidth": .number(Double(shot.pixelWidth)),
+            "pixelHeight": .number(Double(shot.pixelHeight)),
+            "pointWidth": .number(Double(shot.pointWidth)),
+            "pointHeight": .number(Double(shot.pointHeight)),
+            "scaleFactor": .number(shot.scaleFactor),
+            "displayId": .number(Double(shot.displayId)),
+            "capturedAt": .string(shot.capturedAt)
+        ])
     }
 
     private func missingBundleIdentifierResponse(id: String) -> BridgeResponse {
