@@ -10,6 +10,7 @@ final class RangentAppModel: ObservableObject {
     @Published var bridgeState: BridgeState = .starting
     @Published private(set) var permissions = PermissionsAdapter().status()
     @Published private(set) var aiGatewayConfigured = false
+    @Published private(set) var eveHostStatus: EveHostStatus = .missing
     @Published private(set) var lastRefreshed = Date()
 
     var menuBarSystemImage: String {
@@ -73,6 +74,9 @@ final class RangentAppModel: ObservableObject {
         permissions = PermissionsAdapter().status()
         aiGatewayConfigured = hasLaunchEnvironmentValue("AI_GATEWAY_API_KEY")
         lastRefreshed = Date()
+        Task {
+            await refreshEveHostStatus()
+        }
     }
 
     func openEvidenceDirectory() {
@@ -96,6 +100,48 @@ final class RangentAppModel: ObservableObject {
         return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private func refreshEveHostStatus() async {
+        guard let record = readEveHostRecord() else {
+            eveHostStatus = .missing
+            return
+        }
+
+        eveHostStatus = await eveHostIsHealthy(record.host)
+            ? .healthy(host: record.host)
+            : .stale(host: record.host)
+    }
+
+    private func readEveHostRecord() -> EveHostRegistryRecord? {
+        let registryURL = FileManager.default
+            .homeDirectoryForCurrentUser
+            .appendingPathComponent("Library")
+            .appendingPathComponent("Application Support")
+            .appendingPathComponent("Rangent")
+            .appendingPathComponent("eve-host.json")
+
+        guard let data = try? Data(contentsOf: registryURL) else {
+            return nil
+        }
+
+        return try? JSONDecoder().decode(EveHostRegistryRecord.self, from: data)
+    }
+
+    private func eveHostIsHealthy(_ host: String) async -> Bool {
+        guard let url = URL(string: "\(host)/eve/v1/health") else {
+            return false
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1
+
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            return (response as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            return false
+        }
+    }
+
     private func ensureDirectoryExists(_ url: URL) {
         try? FileManager.default.createDirectory(
             at: url,
@@ -110,6 +156,10 @@ final class RangentAppModel: ObservableObject {
 
         NSWorkspace.shared.open(url)
     }
+}
+
+private struct EveHostRegistryRecord: Decodable {
+    let host: String
 }
 
 enum BridgeState: Equatable {
@@ -133,6 +183,42 @@ enum BridgeState: Equatable {
             return "Bridge Ready"
         case .failed:
             return "Bridge Failed"
+        }
+    }
+}
+
+enum EveHostStatus: Equatable {
+    case missing
+    case healthy(host: String)
+    case stale(host: String)
+
+    var isHealthy: Bool {
+        if case .healthy = self {
+            return true
+        }
+
+        return false
+    }
+
+    var title: String {
+        switch self {
+        case .missing:
+            return "Not Started"
+        case .healthy:
+            return "Warm"
+        case .stale:
+            return "Stale"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .missing:
+            return "Next task will start Eve."
+        case let .healthy(host):
+            return host
+        case let .stale(host):
+            return "\(host) is not responding."
         }
     }
 }

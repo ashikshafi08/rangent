@@ -9,6 +9,7 @@ struct RangentSettingsView: View {
                 LabeledContent("Bridge Socket", value: bridgeSocketPath)
                 LabeledContent("Evidence Folder", value: model.evidenceDirectory.path)
                 LabeledContent("AI Gateway", value: model.aiGatewayConfigured ? "Configured" : "Missing")
+                LabeledContent("Eve Host", value: model.eveHostStatus.title)
             }
 
             Section("Permissions") {

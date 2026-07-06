@@ -97,6 +97,11 @@ private struct RuntimeSection: View {
                 detail: model.aiGatewayConfigured ? "Configured" : "Missing",
                 isHealthy: model.aiGatewayConfigured
             )
+            StatusRow(
+                title: "Eve Host",
+                detail: model.eveHostStatus.detail,
+                isHealthy: model.eveHostStatus.isHealthy
+            )
         }
     }
 }
