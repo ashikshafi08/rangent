@@ -87,7 +87,7 @@ public final class BridgeDispatcher: Sendable {
             ]))
         case "mac.observe":
             let permissions = PermissionsAdapter().status()
-            return .success(id: request.id, result: .object([
+            var observation: [String: JSONValue] = [
                 "permissions": .object([
                     "accessibilityTrusted": .bool(permissions.accessibilityTrusted),
                     "screenRecordingGranted": .bool(permissions.screenRecordingGranted)
@@ -95,7 +95,11 @@ public final class BridgeDispatcher: Sendable {
                 "frontmost": .object(appAdapter.frontmost()),
                 "windows": WindowAdapter().listWindows(),
                 "ax": AccessibilityAdapter().inspectFrontmost()
-            ]))
+            ]
+            if includeScreenshot(from: request) {
+                observation["screen"] = screenObservationJSON()
+            }
+            return .success(id: request.id, result: .object(observation))
         case "apps.open":
             guard let bundleIdentifier = bundleIdentifier(from: request) else {
                 return missingBundleIdentifierResponse(id: request.id)
@@ -343,6 +347,14 @@ public final class BridgeDispatcher: Sendable {
         return milliseconds
     }
 
+    private func includeScreenshot(from request: BridgeRequest) -> Bool {
+        guard case let .bool(include) = request.params["includeScreenshot"] else {
+            return false
+        }
+
+        return include
+    }
+
     private func clickPoint(from request: BridgeRequest) -> (x: Double, y: Double)? {
         guard case let .number(x) = request.params["x"],
               case let .number(y) = request.params["y"],
@@ -417,6 +429,16 @@ public final class BridgeDispatcher: Sendable {
                 message: "Screen capture failed",
                 recoverable: true
             ))
+        }
+    }
+
+    private func screenObservationJSON() -> JSONValue {
+        do {
+            return screenshotEvidenceJSON(try screenCapturer.captureMainDisplay())
+        } catch ScreenshotError.permissionMissing {
+            return .object(["error": .string("permission_missing")])
+        } catch {
+            return .object(["error": .string("screen_capture_failed")])
         }
     }
 

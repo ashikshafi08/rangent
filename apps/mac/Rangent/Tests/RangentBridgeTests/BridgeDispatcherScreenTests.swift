@@ -74,6 +74,69 @@ final class BridgeDispatcherScreenTests: XCTestCase {
         XCTAssertEqual(ScreenshotError.fromCaptureError(error), .permissionMissing)
     }
 
+    func testMacObserveIncludesScreenshotWhenRequested() throws {
+        let capturer = SpyScreenCapturer()
+        capturer.result = .success(ScreenshotEvidence(
+            imagePath: "/tmp/evidence/shot_2.png",
+            pixelWidth: 5120,
+            pixelHeight: 2880,
+            pointWidth: 2560,
+            pointHeight: 1440,
+            scaleFactor: 2,
+            displayId: 1,
+            capturedAt: "2026-07-05T23:00:00.000Z"
+        ))
+        let dispatcher = BridgeDispatcher(screenCapturer: capturer)
+        let request = BridgeRequest(
+            id: "req_observe",
+            method: "mac.observe",
+            leaseId: nil,
+            params: ["includeScreenshot": .bool(true)]
+        )
+
+        let response = dispatcher.handle(request)
+
+        let object = try encodedObject(from: response)
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        let screen = try XCTUnwrap(result["screen"] as? [String: Any])
+        XCTAssertEqual(screen["imagePath"] as? String, "/tmp/evidence/shot_2.png")
+        XCTAssertEqual(screen["scaleFactor"] as? Double, 2)
+        XCTAssertEqual(capturer.captureCallCount, 1)
+    }
+
+    func testMacObserveOmitsScreenshotByDefault() throws {
+        let capturer = SpyScreenCapturer()
+        let dispatcher = BridgeDispatcher(screenCapturer: capturer)
+        let request = BridgeRequest(id: "req_observe", method: "mac.observe", leaseId: nil, params: [:])
+
+        let response = dispatcher.handle(request)
+
+        let object = try encodedObject(from: response)
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        XCTAssertNil(result["screen"])
+        XCTAssertEqual(capturer.captureCallCount, 0)
+    }
+
+    func testMacObserveDegradesGracefullyWhenScreenshotFails() throws {
+        let capturer = SpyScreenCapturer()
+        capturer.result = .failure(ScreenshotError.permissionMissing)
+        let dispatcher = BridgeDispatcher(screenCapturer: capturer)
+        let request = BridgeRequest(
+            id: "req_observe",
+            method: "mac.observe",
+            leaseId: nil,
+            params: ["includeScreenshot": .bool(true)]
+        )
+
+        let response = dispatcher.handle(request)
+
+        let object = try encodedObject(from: response)
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        let screen = try XCTUnwrap(result["screen"] as? [String: Any])
+        XCTAssertEqual(screen["error"] as? String, "permission_missing")
+        XCTAssertNotNil(result["frontmost"])
+    }
+
     func testLiveCaptureWritesOwnerOnlyPngWhenPermissionGranted() throws {
         try XCTSkipUnless(
             CGPreflightScreenCaptureAccess(),
@@ -109,6 +172,11 @@ final class BridgeDispatcherScreenTests: XCTestCase {
     }
 
     private static let pngMagic = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+}
+
+private func encodedObject(from response: BridgeResponse) throws -> [String: Any] {
+    let data = try JSONEncoder().encode(response)
+    return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
 }
 
 private final class SpyScreenCapturer: ScreenCapturing, @unchecked Sendable {
