@@ -53,9 +53,9 @@ export function resolveMacCallLeaseId(leaseId?: string) {
 export default defineTool({
   description:
     "Call one generic Rangent Mac bridge primitive with JSON params. Observe before mutation and verify after mutation. " +
-    "Perception: mac.observe {} returns permissions + frontmost app + on-screen windows + the frontmost window's accessibility element tree (roles, titles, values, and frame {x,y,width,height} click targets) in one call; ax.inspect {} returns just the accessibility view; windows.list {} returns on-screen windows. " +
+    "Perception: mac.observe {} returns permissions + frontmost app + on-screen windows + the frontmost window's accessibility element tree (roles, titles, values, and frame {x,y,width,height} click targets) in one call; pass { includeScreenshot: true } to also get screenshot evidence; ax.inspect {} returns just the accessibility view; windows.list {} returns on-screen windows; screen.capture {} writes a PNG and returns { imagePath, pixelWidth, pixelHeight, pointWidth, pointHeight, scaleFactor, displayId, capturedAt } for use with the vision tool. " +
     "Recovery: mac.wait { ms } (1-3000) pauses so slow UI can settle; chain waits for longer. " +
-    "Actions: apps.open/apps.activate { bundleIdentifier }, input.click { x, y } (use element frame centers from mac.observe), input.type { text }, input.hotkey { keys }, files.read/verify.fileExists { path }, files.write { path, text }. " +
+    "Actions: apps.open/apps.activate { bundleIdentifier }, input.click { x, y } (use element frame centers from mac.observe or vision screenPointCenter), input.type { text }, input.hotkey { keys }, files.read/verify.fileExists { path }, files.write { path, text }. " +
     "Failed calls are recoverable signals: re-observe, adjust, and retry rather than giving up.",
   inputSchema: macInputSchema,
   async execute(input) {

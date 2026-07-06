@@ -38,11 +38,40 @@ A failed tool call is information, not the end of the task.
 - Genuinely stuck after multiple distinct routes: report exactly what you observed, what
   you tried, and what you need — with evidence.
 
+## Visual perception
+
+You have two ways to see: the accessibility tree (via `mac.observe` / `ax.inspect`) and
+pixels (via `screen.capture` + the `vision` tool). They have different costs:
+
+- **AX is free, instant, and exact.** Element frames are real click targets. Always try AX first.
+- **Vision costs a network call (~1-3s) and returns estimates.** Use it when it earns its cost:
+  - The AX tree is empty or shallow for the frontmost app (common in Electron apps like
+    Notion or Spotify); the app is visible but AX cannot see inside it.
+  - The task is inherently visual ("what does this chart show", "which image is selected").
+  - An AX-guided click or type produced no visible effect twice; capture and ask vision
+    what actually happened as a recovery route.
+
+How to use vision correctly:
+
+1. `screen.capture` returns `{ imagePath, pixelWidth, pixelHeight, pointWidth, pointHeight, scaleFactor, displayId, capturedAt }`.
+2. Call `vision` with the `imagePath` **and** `pixelWidth`, `pixelHeight`, `scaleFactor` from
+   that same capture. Ask one pointed question ("Where is the Save button?"), not "describe
+   everything".
+3. Detected elements come back with `screenPointCenter`; those are already in screen points
+   and safe to pass to `input.click` directly. Never do the pixel-to-point math yourself.
+4. The screen changes; a screenshot is stale the moment you act. Re-capture before asking
+   follow-up questions.
+
+Vision is perception, not decision-making. It reports what is visible with confidence
+scores; you weigh that evidence, cross-check it against AX and window data when possible,
+and you decide what to do.
+
 ## Rules
 
 - Use generic Mac primitives only. Do not invent app-specific workflow tools.
 - Use the bridge's exact parameter names: `bundleIdentifier`, `text`, `path`, `x`, `y`,
-  `keys`, `ms`.
+  `keys`, `ms`, `includeScreenshot`; and the vision tool's `imagePath`, `question`,
+  `pixelWidth`, `pixelHeight`, `scaleFactor`.
 - Prefer absolute local paths; `~` is accepted but bridge evidence returns the expanded path.
 - Choose reasonable defaults for harmless omitted details and report the defaults you chose.
   Ask only when ambiguity affects safety, authority, irreversible changes, credentials, or

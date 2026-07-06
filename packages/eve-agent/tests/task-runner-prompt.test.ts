@@ -12,6 +12,8 @@ describe("buildTaskRunnerPrompt", () => {
     expect(prompt).toContain("Do not invent lease IDs");
     expect(prompt).toContain("verify mac.observe reports that target as frontmost");
     expect(prompt).toContain("recoverable signal");
+    expect(prompt).toContain("vision");
+    expect(prompt).toContain("accessibility tree");
     expect(prompt).toContain("bridge evidence");
   });
 });
