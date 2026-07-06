@@ -2,10 +2,17 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { BridgeClient } from "./bridge-client.js";
+import {
+  readEveHostRegistry,
+  removeEveHostRegistry,
+  resolveEveHostRegistryPath,
+  writeEveHostRegistry
+} from "./eve-host-registry.js";
 import { createEvidenceLog } from "./evidence-log.js";
 import {
   runEveSessionTask,
@@ -20,6 +27,7 @@ const REPO_ROOT = path.resolve(
 const DEFAULT_ENV_FILE = path.join(REPO_ROOT, ".env");
 const DEFAULT_BRIDGE_SOCKET = "/tmp/rangent-bridge.sock";
 const EVE_HEALTH_TIMEOUT_MS = 30_000;
+const EVE_SERVER_LOG_FILE = "eve-server.log";
 
 type RangentCliOptions =
   | { kind: "help" }
@@ -176,11 +184,13 @@ export async function runRangentCli(
     eveServer = await startEveServer(eveServerPlan, childEnv);
     eveStartupMs = elapsedSince(eveStartupStartedAt);
     console.log(
-      `eve host: ${eveServer.host}${eveServer.managed ? " (managed)" : ""}`
+      `eve host: ${eveServer.host}${formatEveServerSource(eveServer)}`
     );
     evidenceLog.write("eve.server.ready", {
       host: eveServer.host,
-      managed: eveServer.managed
+      managed: eveServer.managed,
+      reused: eveServer.reused,
+      keepWarm: eveServer.keepWarm
     });
 
     const result = await runEveSessionTask({
@@ -451,6 +461,8 @@ function roundOptionalMs(value: number | undefined) {
 interface ActiveEveServer {
   host: string;
   managed: boolean;
+  reused: boolean;
+  keepWarm: boolean;
   close(): Promise<void>;
 }
 
@@ -462,12 +474,145 @@ async function startEveServer(
     return {
       host: plan.host,
       managed: false,
+      reused: true,
+      keepWarm: false,
       close: async () => undefined
     };
   }
 
+  const reusableServer = await findReusableEveServer(env);
+  if (reusableServer !== undefined) {
+    return reusableServer;
+  }
+
+  if (shouldKeepEveWarm(env)) {
+    return startWarmManagedEveServer(env);
+  }
+
+  return startEphemeralManagedEveServer(env);
+}
+
+async function findReusableEveServer(
+  env: CliEnv
+): Promise<ActiveEveServer | undefined> {
+  const registryPath = resolveEveHostRegistryPath(env);
+  const record = readEveHostRegistry(registryPath, REPO_ROOT);
+  if (record === undefined) {
+    return undefined;
+  }
+
+  if (!(await isEveHostHealthy(record.host))) {
+    removeEveHostRegistry(registryPath);
+    return undefined;
+  }
+
+  return {
+    host: record.host,
+    managed: true,
+    reused: true,
+    keepWarm: true,
+    close: async () => undefined
+  };
+}
+
+async function startWarmManagedEveServer(env: CliEnv): Promise<ActiveEveServer> {
   const port = await getAvailablePort();
   const host = `http://127.0.0.1:${port}`;
+  const logPath = defaultEveServerLogPath();
+  fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+  const logFd = fs.openSync(logPath, "a", 0o600);
+  const child = spawnManagedEveServer({
+    port,
+    env,
+    detached: true,
+    stdio: ["ignore", logFd, logFd]
+  });
+  fs.closeSync(logFd);
+  child.process.unref();
+
+  try {
+    await waitForEveHealth(
+      host,
+      child.process,
+      () => ` See ${logPath} for Eve server logs.`,
+      () => child.spawnError
+    );
+  } catch (error) {
+    removeEveHostRegistry(resolveEveHostRegistryPath(env));
+    throw error;
+  }
+
+  writeEveHostRegistry(resolveEveHostRegistryPath(env), {
+    host,
+    pid: child.process.pid ?? undefined,
+    repoRoot: REPO_ROOT,
+    startedAt: new Date().toISOString(),
+    logPath
+  });
+
+  return {
+    host,
+    managed: true,
+    reused: false,
+    keepWarm: true,
+    close: async () => undefined
+  };
+}
+
+async function startEphemeralManagedEveServer(
+  env: CliEnv
+): Promise<ActiveEveServer> {
+  const port = await getAvailablePort();
+  const host = `http://127.0.0.1:${port}`;
+  const child = spawnManagedEveServer({
+    port,
+    env,
+    detached: false,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+
+  let recentOutput = "";
+  const rememberOutput = (chunk: Buffer) => {
+    recentOutput = `${recentOutput}${chunk.toString("utf8")}`.slice(-4_000);
+    if (env.RANGENT_EVE_SERVER_LOGS === "1") {
+      process.stderr.write(chunk);
+    }
+  };
+  child.process.stdout?.on("data", rememberOutput);
+  child.process.stderr?.on("data", rememberOutput);
+
+  try {
+    await waitForEveHealth(
+      host,
+      child.process,
+      () => recentOutput,
+      () => child.spawnError
+    );
+  } catch (error) {
+    await stopManagedEveServer(child.process);
+    throw error;
+  }
+
+  return {
+    host,
+    managed: true,
+    reused: false,
+    keepWarm: false,
+    close: () => stopManagedEveServer(child.process)
+  };
+}
+
+interface ManagedEveSpawn {
+  process: ChildProcess;
+  spawnError?: Error;
+}
+
+function spawnManagedEveServer(options: {
+  port: number;
+  env: CliEnv;
+  detached: boolean;
+  stdio: ["ignore", "pipe", "pipe"] | ["ignore", number, number];
+}): ManagedEveSpawn {
   const child = spawn(
     "corepack",
     [
@@ -479,47 +624,22 @@ async function startEveServer(
       "dev",
       "--no-ui",
       "--port",
-      String(port)
+      String(options.port)
     ],
     {
       cwd: REPO_ROOT,
-      env,
-      stdio: ["ignore", "pipe", "pipe"]
+      env: options.env,
+      detached: options.detached,
+      stdio: options.stdio
     }
   );
 
-  let childError: Error | undefined;
+  const managed: ManagedEveSpawn = { process: child };
   child.once("error", (error) => {
-    childError = error;
+    managed.spawnError = error;
   });
 
-  let recentOutput = "";
-  const rememberOutput = (chunk: Buffer) => {
-    recentOutput = `${recentOutput}${chunk.toString("utf8")}`.slice(-4_000);
-    if (env.RANGENT_EVE_SERVER_LOGS === "1") {
-      process.stderr.write(chunk);
-    }
-  };
-  child.stdout.on("data", rememberOutput);
-  child.stderr.on("data", rememberOutput);
-
-  try {
-    await waitForEveHealth(
-      host,
-      child,
-      () => recentOutput,
-      () => childError
-    );
-  } catch (error) {
-    await stopManagedEveServer(child);
-    throw error;
-  }
-
-  return {
-    host,
-    managed: true,
-    close: () => stopManagedEveServer(child)
-  };
+  return managed;
 }
 
 function getAvailablePort() {
@@ -583,6 +703,17 @@ async function waitForEveHealth(
   );
 }
 
+async function isEveHostHealthy(host: string) {
+  try {
+    const response = await fetch(`${host}/eve/v1/health`, {
+      signal: AbortSignal.timeout(1_000)
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 export function stopManagedEveServer(
   child: ChildProcess,
   escalationMs = 2_000,
@@ -628,6 +759,33 @@ export function stopManagedEveServer(
 
 function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function shouldKeepEveWarm(env: CliEnv) {
+  return env.RANGENT_EVE_KEEP_WARM !== "0";
+}
+
+function defaultEveServerLogPath() {
+  return path.join(
+    os.homedir(),
+    "Library",
+    "Application Support",
+    "Rangent",
+    "logs",
+    EVE_SERVER_LOG_FILE
+  );
+}
+
+function formatEveServerSource(server: ActiveEveServer) {
+  if (!server.managed) {
+    return "";
+  }
+
+  if (server.reused) {
+    return " (warm)";
+  }
+
+  return server.keepWarm ? " (managed warm)" : " (managed)";
 }
 
 function formatRecentOutput(output: string) {
